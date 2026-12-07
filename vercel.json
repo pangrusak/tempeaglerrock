@@ -1,4 +1,10 @@
 {
+  "rewrites": [
+    {
+      "source": "/__cronus/out",
+      "destination": "/api/cronus/out"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
