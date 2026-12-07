@@ -870,33 +870,43 @@ function cronusTable(index, ids, entries) {
 }
 
 function cronusCompiler() {
-  let compiled = 0;
+  let totalCompileMs = 0;
+  let compileCount = 0;
   const mem = new Map(); // key -> Promise<WebAssembly.Module|null>
   let dbPromise = null;
   let dbDisabled = false;
+  let dbOpenError = null;
   const openDb = () => {
-    if (dbDisabled || typeof indexedDB === 'undefined') return Promise.resolve(null);
+    if (dbDisabled || typeof indexedDB === 'undefined') {
+      if (typeof indexedDB === 'undefined' && !dbOpenError) dbOpenError = 'indexedDB undefined';
+      return Promise.resolve(null);
+    }
     if (!dbPromise) dbPromise = new Promise((resolve) => {
       try {
         const req = indexedDB.open('cronus-wasm-cache', 1);
         req.onupgradeneeded = () => { const db = req.result; if (!db.objectStoreNames.contains('modules')) db.createObjectStore('modules'); };
         req.onsuccess = () => resolve(req.result);
-        req.onerror = () => { dbDisabled = true; resolve(null); };
-        req.onblocked = () => { dbDisabled = true; resolve(null); };
-      } catch { dbDisabled = true; resolve(null); }
+        req.onerror = () => { dbDisabled = true; dbOpenError = String(req.error && req.error.message || req.error || 'open error'); resolve(null); };
+        req.onblocked = () => { dbDisabled = true; dbOpenError = 'open blocked'; resolve(null); };
+      } catch (e) { dbDisabled = true; dbOpenError = String(e && e.message || e); resolve(null); }
     });
     return dbPromise;
   };
   const idbGet = async (key) => {
     const db = await openDb();
-    if (!db) return null;
+    if (!db) return { status: dbDisabled ? 'idb_unavailable' : 'idb_unavailable', error: dbOpenError };
     return await new Promise((resolve) => {
       try {
         const tx = db.transaction('modules', 'readonly');
         const req = tx.objectStore('modules').get(key);
-        req.onsuccess = () => resolve(req.result || null);
-        req.onerror = () => resolve(null);
-      } catch { resolve(null); }
+        req.onsuccess = () => {
+          const v = req.result;
+          if (!v) return resolve({ status: 'absent' });
+          resolve({ status: 'present', value: v });
+        };
+        req.onerror = () => resolve({ status: 'read_error', error: String(req.error && req.error.message || req.error || 'read error') });
+        tx.onabort = () => resolve({ status: 'read_error', error: String(tx.error && tx.error.message || tx.error || 'tx abort') });
+      } catch (e) { resolve({ status: 'read_error', error: String(e && e.message || e) }); }
     });
   };
   const idbPut = (key, value) => {
@@ -904,9 +914,11 @@ function cronusCompiler() {
       if (!db) return;
       try {
         const tx = db.transaction('modules', 'readwrite');
-        tx.objectStore('modules').put(value, key);
-      } catch {}
-    }).catch(() => {});
+        const req = tx.objectStore('modules').put(value, key);
+        req.onerror = () => { dbDisabled = true; dbOpenError = 'put failed: ' + String(req.error && req.error.name || req.error || 'error'); };
+        tx.onabort = () => { dbDisabled = true; dbOpenError = 'put aborted: ' + String(tx.error && tx.error.name || tx.error || 'abort'); };
+      } catch (e) { dbDisabled = true; dbOpenError = 'put exception: ' + String(e && e.name || e); }
+    }).catch((e) => { dbDisabled = true; dbOpenError = 'put open error: ' + String(e && e.name || e); });
   };
   self.onmessage = async (e) => {
     const msg = e.data;
@@ -917,17 +929,36 @@ function cronusCompiler() {
     const settle = async () => {
       const item = pending.shift();
       let module = null;
-      let cache = 'miss';
+      let outcome = 'compile_failure';
+      let detail = null;
+      let compileMs = 0;
       try {
         const r = await item.job;
         module = r.module;
-        cache = r.cache;
+        outcome = r.outcome;
+        detail = r.detail || null;
+        compileMs = r.compileMs || 0;
       } catch (err) {
+        outcome = 'compile_failure';
+        detail = String(err && err.message || err);
         console.error(`[single] compiling ${item.url}: ${err}`);
       }
-      self.postMessage({ url: item.url, module, cache, idbDisabled, cacheEnabled });
-      if (module && cacheEnabled && cache === 'compiled' && item.key) idbPut(item.key, { module, version, url: item.url, savedAt: Date.now() });
-      if (!(++compiled % 4)) {
+      if (outcome === 'fresh_compile') { totalCompileMs += compileMs; compileCount++; }
+      self.postMessage({
+        url: item.url,
+        module,
+        outcome,           // 'idb_hit' | 'memory_hit' | 'fresh_compile' | 'compile_failure'
+        detail,            // e.g. 'absent', 'version_mismatch', 'idb_unavailable', 'read_error'
+        compileMs,
+        totalCompileMs,
+        compileCount,
+        dbDisabled,
+        dbOpenError,
+        cacheEnabled
+      });
+      if (module && cacheEnabled && outcome === 'fresh_compile' && item.key && !dbDisabled) idbPut(item.key, { module, version, url: item.url, savedAt: Date.now() });
+      // periodic memory pressure relief
+      if ((compileCount % 4) === 0 && compileCount > 0) {
         const held = [];
         try { for (let i = 0; i < 4; i++) held.push(new ArrayBuffer(256 << 20)); } catch {}
         for (const b of held) { try { b.transfer(0); } catch {} }
@@ -937,19 +968,30 @@ function cronusCompiler() {
       const key = version + '\0' + url;
       let job;
       if (mem.has(key)) {
-        job = mem.get(key).then((module) => ({ module, cache: module ? 'mem' : 'miss' }));
+        job = mem.get(key).then((module) => ({ module, outcome: module ? 'memory_hit' : 'compile_failure', detail: module ? null : 'prior_failure', compileMs: 0 }));
       } else {
         job = (async () => {
           if (cacheEnabled) {
             try {
-              const hit = await idbGet(key);
-              if (hit && hit.version === version && hit.module) return { module: hit.module, cache: 'idb' };
-            } catch {}
+              const got = await idbGet(key);
+              if (got.status === 'present') {
+                const hit = got.value;
+                if (hit && hit.version === version && hit.module) {
+                  return { module: hit.module, outcome: 'idb_hit', detail: null, compileMs: 0 };
+                }
+                // present but invalid/version mismatch
+                return await freshCompile(url, hit && hit.version !== version ? 'version_mismatch' : 'invalid_entry');
+              }
+              if (got.status === 'idb_unavailable' || got.status === 'read_error') {
+                return await freshCompile(url, got.status);
+              }
+              // absent - normal miss
+              return await freshCompile(url, 'absent');
+            } catch (e) {
+              return await freshCompile(url, 'idb_error');
+            }
           }
-          const bytes = self.cronusReadSync(url);
-          const module = await WebAssembly.compile(bytes);
-          try { bytes.buffer.transfer(0); } catch {}
-          return { module, cache: 'compiled' };
+          return await freshCompile(url, cacheEnabled ? 'absent' : 'cache_disabled');
         })();
         mem.set(key, job.then(r => r.module).catch(() => null));
       }
@@ -958,6 +1000,15 @@ function cronusCompiler() {
     }
     while (pending.length) await settle();
   };
+
+  async function freshCompile(url, detail) {
+    const t0 = performance.now();
+    const bytes = self.cronusReadSync(url);
+    const module = await WebAssembly.compile(bytes);
+    const compileMs = performance.now() - t0;
+    try { bytes.buffer.transfer(0); } catch {}
+    return { module, outcome: 'fresh_compile', detail, compileMs };
+  }
 }
 
 window.cronusProgram = (async () => {
@@ -971,9 +1022,17 @@ window.cronusProgram = (async () => {
   const bootMetrics = {
     t0: performance.now(),
     marks: {},
-    counts: { wasmCompiled: 0, wasmCacheHit: 0, wasmCacheMiss: 0 },
+    counts: {
+      wasmModulesReturned: 0,
+      wasmCacheHitsIdb: 0,
+      wasmCacheHitsMem: 0,
+      wasmFreshCompiles: 0,
+      wasmCompileFailures: 0,
+      wasmCompileMs: 0,
+      wasmCompileCount: 0
+    },
     cache: {},
-    notes: {}
+    notes: { idbStatus: 'unknown', idbReadFailures: 0, idbAbsent: 0, idbVersionMismatch: 0, idbInvalid: 0 }
   };
   const markBoot = (name, value = performance.now()) => { if (!(name in bootMetrics.marks)) bootMetrics.marks[name] = value; return value; };
   self.__cronusBootMetrics = bootMetrics;
@@ -1274,21 +1333,43 @@ window.cronusProgram = (async () => {
       compiling.onmessage = (e) => {
         const data = e.data || {};
         if (!bootMetrics.marks.wasm_compile_first_result) markBoot('wasm_compile_first_result');
-        if (data.idbDisabled) bootMetrics.notes.wasmIdbUnavailable = true;
-        if (data.cacheEnabled === false && data.cache !== 'mem') bootMetrics.notes.wasmCacheDisabled = true;
-        if (data.cache === 'idb') bootMetrics.counts.wasmCacheHit++;
-        else if (data.cache === 'compiled') bootMetrics.counts.wasmCacheMiss++;
-        else if (data.cache === 'mem') bootMetrics.counts.wasmMemHit = (bootMetrics.counts.wasmMemHit || 0) + 1;
-        if (data.module) bootMetrics.counts.wasmCompiled++;
+        bootMetrics.marks.wasm_compile_last_result = performance.now();
+        // IDB status
+        if (data.cacheEnabled === false) bootMetrics.notes.idbStatus = 'disabled';
+        else if (data.dbDisabled) { bootMetrics.notes.idbStatus = 'unavailable'; bootMetrics.notes.idbOpenError = data.dbOpenError || bootMetrics.notes.idbOpenError || null; }
+        else if (bootMetrics.notes.idbStatus === 'unknown') bootMetrics.notes.idbStatus = 'available';
+
+        const outcome = data.outcome;
+        if (outcome === 'idb_hit') { bootMetrics.counts.wasmCacheHitsIdb++; bootMetrics.counts.wasmModulesReturned++; }
+        else if (outcome === 'memory_hit') { bootMetrics.counts.wasmCacheHitsMem++; bootMetrics.counts.wasmModulesReturned++; }
+        else if (outcome === 'fresh_compile') {
+          bootMetrics.counts.wasmFreshCompiles++; bootMetrics.counts.wasmModulesReturned++;
+          if (data.detail === 'absent') bootMetrics.notes.idbAbsent++;
+          else if (data.detail === 'version_mismatch') bootMetrics.notes.idbVersionMismatch++;
+          else if (data.detail === 'invalid_entry') bootMetrics.notes.idbInvalid++;
+          else if (data.detail === 'read_error' || data.detail === 'idb_error') bootMetrics.notes.idbReadFailures++;
+          else if (data.detail === 'idb_unavailable') bootMetrics.notes.idbUnavailableEvents = (bootMetrics.notes.idbUnavailableEvents || 0) + 1;
+        } else if (outcome === 'compile_failure') {
+          bootMetrics.counts.wasmCompileFailures++;
+        } else {
+          // backward/unknown message: do not guess cache hit
+          if (data.module) bootMetrics.counts.wasmModulesReturned++;
+        }
+        if (typeof data.totalCompileMs === 'number') bootMetrics.counts.wasmCompileMs = data.totalCompileMs;
+        if (typeof data.compileCount === 'number') bootMetrics.counts.wasmCompileCount = data.compileCount;
+
         const done = waiting.get(data.url);
         waiting.delete(data.url);
         if (done) done(data.url, data.module);
-        if (!waiting.size) idle = setTimeout(() => {
-          markBoot('wasm_compile_idle');
+        if (!waiting.size) {
+          markBoot('wasm_compile_done');
           try { console.log('[boot-metrics]', JSON.stringify({marks: bootMetrics.marks, counts: bootMetrics.counts, cache: bootMetrics.cache, notes: bootMetrics.notes})); } catch {}
-          compiling.terminate();
-          compiling = null;
-        }, 20000);
+          idle = setTimeout(() => {
+            try { console.log('[boot-metrics-idle]', JSON.stringify({marks: bootMetrics.marks, counts: bootMetrics.counts, cache: bootMetrics.cache, notes: bootMetrics.notes})); } catch {}
+            compiling.terminate();
+            compiling = null;
+          }, 20000);
+        }
       };
     }
     for (const url of urls) waiting.set(url, each);
@@ -1564,26 +1645,45 @@ var Module = (() => {
       const pkgLookup = dt('package_lookup_start','package_lookup_end');
       const pkgBlob = dt('package_blob_start','package_blob_end');
       const indexMs = (marks.index_build_ms != null) ? marks.index_build_ms : dt('package_ready','index_ready');
-      const compileMs = marks.wasm_compile_start != null ? ((marks.wasm_compile_idle || marks.menu_ready || (final ? now : null)) != null ? ((marks.wasm_compile_idle || marks.menu_ready || now) - marks.wasm_compile_start) : null) : null;
       const totalMs = marks.menu_ready != null ? (marks.menu_ready - marks.script_start) : (final ? (now - (marks.script_start || now)) : null);
-      const warmCold = cache.main === 'hit' ? 'Warm (cache hit)' : cache.main === 'miss' ? 'Cold (cache miss/downloaded)' : (cache.main || 'unknown');
-      const idbStatus = notes.wasmCacheDisabled ? 'Disabled (wasmcache=0)' : (notes.wasmIdbUnavailable ? 'Unavailable (falling back to compile)' : 'Available');
+      const warmCold = cache.main === 'hit' ? 'Warm (package cache hit)' : cache.main === 'miss' ? 'Cold (package cache miss/downloaded)' : (cache.main || 'unknown');
+      const idbStatus = notes.idbStatus === 'disabled' ? 'Disabled (wasmcache=0)'
+        : notes.idbStatus === 'unavailable' ? `Unavailable (${notes.idbOpenError || 'open failed'}; fallback to compile)`
+        : notes.idbStatus === 'available' ? 'Available' : (notes.idbStatus || 'unknown');
+      const compilePathTotal = (counts.wasmModulesReturned || 0) + (counts.wasmCompileFailures || 0);
+      const compileMs = (counts.wasmCompileMs != null && counts.wasmCompileCount > 0) ? counts.wasmCompileMs : null;
+      const compileWallMs = (marks.wasm_compile_start != null && (marks.wasm_compile_done || marks.wasm_compile_last_result) != null)
+        ? ((marks.wasm_compile_done || marks.wasm_compile_last_result) - marks.wasm_compile_start) : null;
       const coldModules = counts.wasmModulesSeen || counts.coldModulesLoaded || 0;
       const rows = [
         ['Package cache', warmCold],
         ['Package lookup', msText(pkgLookup)],
         ['Package blob creation/read', msText(pkgBlob)],
         ['Asset indexing', msText(indexMs)],
-        ['Cold WASM modules loaded (log)', String(coldModules || (self.__cronusLoadingModules || 0))],
-        ['WASM compile path modules', String(counts.wasmCompiled || 0)],
-        ['From IndexedDB cache', String(counts.wasmCacheHit || 0)],
-        ['From in-memory cache', String(counts.wasmMemHit || 0)],
-        ['Compiled from scratch', String(counts.wasmCacheMiss || 0)],
+        ['Cold WASM modules loaded (engine log)', String(coldModules || 0)],
+        ['Compiler-path results (cronusCompileModules)', String(compilePathTotal)],
+        ['  returned (success)', String(counts.wasmModulesReturned || 0)],
+        ['  IndexedDB hits (genuine)', String(counts.wasmCacheHitsIdb || 0)],
+        ['  in-memory hits', String(counts.wasmCacheHitsMem || 0)],
+        ['  fresh compiles', String(counts.wasmFreshCompiles || 0)],
+        ['  compile failures', String(counts.wasmCompileFailures || 0)],
+        ['WASM compile time (sum, fresh only)', msText(compileMs)],
+        ['WASM compile wall (start→last result)', msText(compileWallMs)],
         ['WASM IDB cache', idbStatus],
+        ['IDB misses (absent)', String(notes.idbAbsent || 0)],
+        ['IDB read/open errors', String(notes.idbReadFailures || 0)],
+        ['IDB version/invalid entries', String((notes.idbVersionMismatch || 0) + (notes.idbInvalid || 0))],
         ['Total to main menu', totalMs != null ? msText(totalMs) : (final ? msText(now - (marks.script_start || now)) : 'pending')],
       ];
+      const idbHits = counts.wasmCacheHitsIdb || 0;
+      const note = idbHits > 0
+        ? 'IndexedDB compiled-module cache hits detected (genuine).'
+        : (notes.idbStatus === 'disabled' ? 'WASM IDB cache disabled (wasmcache=0).'
+          : (notes.idbStatus === 'unavailable' ? 'WASM IDB cache unavailable; fell back to fresh compile.'
+            : 'No IndexedDB compiled-module cache hits detected (cold/absent/other path).'));
       diag.innerHTML = '<table>' + rows.map(([k,v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('') + '</table>' +
-        `<div class="${(counts.wasmCacheHit||0) > 0 ? 'ok' : 'warn'}" style="margin-top:6px">${(counts.wasmCacheHit||0) > 0 ? 'IndexedDB compiled-module cache hits detected.' : 'No IndexedDB compiled-module cache hits detected (cold/disabled/unavailable).'}</div>`;
+        `<div class="${idbHits > 0 ? 'ok' : 'warn'}" style="margin-top:6px">${note}</div>` +
+        `<div style="margin-top:4px;color:#aaa">Compiler-path counters only apply when cronusCompileModules is used. Cold-module log count is separate.</div>`;
     };
     const count = (n) => Number(n).toLocaleString("en-US");
     const BOOT = [
