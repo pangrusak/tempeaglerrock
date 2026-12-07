@@ -2339,8 +2339,9 @@ var Module = (() => {
     const MAX_ARCHIVE = 512 * 1024 * 1024; // 512 MiB safety cap
     const MAX_ENTRY = 256 * 1024 * 1024;   // 256 MiB per entry safety cap
     const MAX_ENTRIES = 100000;            // Bound central-directory parsing work
+    const MAX_SESSION_HANDOFF = 256 * 1024 * 1024; // MEMFS has no safe async-consumption callback
     const waiting = [];
-    let ready = false, chain = Promise.resolve(), hideTimer = 0;
+    let ready = false, chain = Promise.resolve(), hideTimer = 0, sessionHandoffBytes = 0;
     const hint = document.getElementById("drop");
     const notice = (text) => {
       hint.textContent = text;
@@ -2570,6 +2571,9 @@ var Module = (() => {
           if (!KINDS.test(name)) throw new Error("unsupported file type");
           log(`[page] importing ${name}, ${file.size} bytes`);
           const data = new Uint8Array(await file.arrayBuffer());
+          if (sessionHandoffBytes + data.byteLength > MAX_SESSION_HANDOFF) {
+            throw new Error(`this runtime session has reached its ${Math.round(MAX_SESSION_HANDOFF / 1024 / 1024)} MiB addon handoff memory limit; reload the game before importing more packs`);
+          }
           const scan = scanZipBytes(data);
           const manifestInfos = [];
           for (const m of scan.manifests.slice(0, 16)) {
@@ -2590,6 +2594,9 @@ var Module = (() => {
           // has not consumed yet. MEMFS is recreated on page reload.
           memPath = `${DIR}/${uniqueMemName(name)}`;
           Module.FS.writeFile(memPath, data);
+          // Reserve the bytes before calling into the engine. There is no completion
+          // callback proving when it is safe for JS to unlink an async handoff.
+          sessionHandoffBytes += data.byteLength;
           // Engine result is opaque: ccall returns void and no success signal is exposed.
           Module.ccall("cronus_open_document", null, ["string"], [memPath]);
           const manifestMsg = scan.manifests.length ? `, ${scan.manifests.length} manifest(s)` : ", no manifest.json found";
