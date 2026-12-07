@@ -10,7 +10,7 @@ The relay fails closed unless `CRONUS_WS_ALLOWED_HOSTS` contains one or more exa
 CRONUS_WS_ALLOWED_HOSTS=play.example.net,ws.example.org npm start
 ```
 
-Entries are exact hostnames, not suffixes or wildcards. Do not add broad domains or user-controlled values. Each destination must use `ws:` or `wss:`, have no credentials, path, query, or fragment, and match an allowlist entry. DNS answers are checked for non-public addresses, then the selected public address is pinned into the outbound connection to prevent a second DNS lookup from rebinding the destination. Request headers are allowlisted and CR/LF/NUL injection is rejected.
+Entries are exact hostnames, not suffixes or wildcards. Do not add broad domains or user-controlled values. Each destination must use `ws:` or `wss:`, have no credentials or fragment, and match an allowlist entry. Paths and query strings are preserved for upstream protocols. DNS answers are checked for non-public addresses, then the selected public address is pinned into the outbound connection to prevent a second DNS lookup from rebinding the destination. Request headers are allowlisted and CR/LF/NUL injection is rejected.
 
 Frame, queue, setup, connection, and idle timeouts are bounded. This relay is not deployed or wired into Vercel by this package.
 
