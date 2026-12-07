@@ -1,7 +1,12 @@
 import {WebSocket} from 'ws';
 import {limits, pinnedLookup, sanitizeHeaders, validateDestination} from './policy.js';
 
-export function attachProxy(client, {lookup, WebSocketImpl = WebSocket, allowedHosts = []} = {}) {
+export function attachProxy(client, {
+  lookup,
+  WebSocketImpl = WebSocket,
+  allowedHosts = [],
+  validateDestinationImpl = validateDestination
+} = {}) {
   let upstream;
   let configured = false;
   let configuring = false;
@@ -28,7 +33,7 @@ export function attachProxy(client, {lookup, WebSocketImpl = WebSocket, allowedH
       let setup;
       try {
         setup = JSON.parse(bytes.toString('utf8'));
-        const destination = await validateDestination(setup?.url, lookup, allowedHosts);
+        const destination = await validateDestinationImpl(setup?.url, lookup, allowedHosts);
         if (client.readyState !== client.OPEN) return;
         upstream = new WebSocketImpl(destination.url, {
           headers: sanitizeHeaders(setup?.headers),
