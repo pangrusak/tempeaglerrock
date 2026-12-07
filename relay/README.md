@@ -22,4 +22,6 @@ npm test
 npm start
 ```
 
+The test suite includes a local WebSocket integration test that exercises the relay's real `ws` transport in both directions with text and binary frames, upstream close-code/reason propagation, and the setup timeout. That test injects a loopback destination validator only at the internal test seam; production requests still use the strict DNS and hostname policy above.
+
 No UDP endpoint is included. The guest-side UDP destination and datagram protocol has not been established from the available artifacts, so implementing it would invent behavior. HTTP, Xbox, and DNS routes are also not implemented yet; they require verified guest request formats and narrow service-specific host allowlists.
