@@ -998,14 +998,19 @@ function cronusCompiler() {
       let compileMs = 0;
       let bytesReadMs = 0;
       let store = null;
+      let result = null;
+      let idbReadMs = 0;
+      let verifyMs = 0;
       try {
-        const r = await item.job;
-        module = r.module;
-        outcome = r.outcome;
-        detail = r.detail || null;
-        compileMs = r.compileMs || 0;
-        bytesReadMs = r.bytesReadMs || 0;
-        store = r.store || null;
+        result = await item.job;
+        module = result.module;
+        outcome = result.outcome;
+        detail = result.detail || null;
+        compileMs = result.compileMs || 0;
+        bytesReadMs = result.bytesReadMs || 0;
+        idbReadMs = result.idbReadMs || 0;
+        verifyMs = result.verifyMs || 0;
+        store = result.store || null;
       } catch (err) {
         outcome = 'compile_failure';
         detail = String(err && err.message || err);
@@ -1019,8 +1024,8 @@ function cronusCompiler() {
         detail,  // 'absent' | 'version_mismatch' | 'invalid_entry' | 'read_error' | 'idb_unavailable' | 'write_error' | 'cache_disabled' | 'probe_unsupported'
         compileMs,
         bytesReadMs,
-        idbReadMs: (r && r.idbReadMs) || 0,
-        verifyMs: (r && r.verifyMs) || 0,
+        idbReadMs,
+        verifyMs,
         totalCompileMs,
         compileCount,
         dbDisabled,
