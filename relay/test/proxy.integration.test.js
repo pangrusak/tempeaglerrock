@@ -24,6 +24,20 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   const relayWss = new WebSocketServer({noServer: true});
   relayServer.on('upgrade', (request, socket, head) => {
     relayWss.handleUpgrade(request, socket, head, (client) => {
+      if (request.url === '/udp') {
+        return attachProxy(client, {
+          destination: 'wss://allowed.example/fixed?mode=raw',
+          allowedHosts: ['allowed.example'],
+          validateDestinationImpl: async (raw, _lookup, allowedHosts) => {
+            assert.deepEqual(allowedHosts, ['allowed.example']);
+            assert.equal(raw, 'wss://allowed.example/fixed?mode=raw');
+            const destinationUrl = new URL(`ws://127.0.0.1:${upstreamPort}`);
+            destinationUrl.pathname = '/fixed';
+            destinationUrl.search = '?mode=raw';
+            return {url: destinationUrl, address: '127.0.0.1', family: 4};
+          }
+        });
+      }
       attachProxy(client, {
         timeouts: request.url === '/timeout' ? {...limits, connectTimeoutMs: 50} : limits,
         allowedHosts: ['allowed.example'],
@@ -51,9 +65,11 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   const relayUrl = `ws://127.0.0.1:${relayServer.address().port}/__cronus/ws`;
   const client = new WebSocket(relayUrl);
   let timeoutClient;
+  let fixedClient;
   t.after(async () => {
     if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) client.terminate();
     if (timeoutClient && (timeoutClient.readyState === WebSocket.OPEN || timeoutClient.readyState === WebSocket.CONNECTING)) timeoutClient.terminate();
+    if (fixedClient && (fixedClient.readyState === WebSocket.OPEN || fixedClient.readyState === WebSocket.CONNECTING)) fixedClient.terminate();
     if (upstreamSocket && upstreamSocket.readyState !== WebSocket.CLOSED) upstreamSocket.terminate();
     await new Promise((resolve) => relayWss.close(resolve));
     await new Promise((resolve) => upstreamServer.close(resolve));
@@ -99,4 +115,14 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   const [timeoutCode, timeoutReason] = await once(timeoutClient, 'close');
   assert.equal(timeoutCode, 1013);
   assert.equal(timeoutReason.toString(), 'setup timeout');
+
+  const fixedUpstreamConnection = once(upstreamServer, 'connection');
+  fixedClient = new WebSocket(`ws://127.0.0.1:${relayServer.address().port}/udp`);
+  await once(fixedClient, 'open');
+  const [fixedUpstream] = await fixedUpstreamConnection;
+  const fixedUpstreamMessages = on(fixedUpstream, 'message');
+  fixedClient.send(Buffer.from([4, 5, 6]), {binary: true});
+  const [fixedFrame, fixedFrameIsBinary] = (await fixedUpstreamMessages.next()).value;
+  assert.deepEqual(fixedFrame, Buffer.from([4, 5, 6]));
+  assert.equal(fixedFrameIsBinary, true);
 });

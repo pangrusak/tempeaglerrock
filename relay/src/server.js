@@ -13,12 +13,13 @@ const wss = new WebSocketServer({noServer: true, maxPayload: 1024 * 1024});
 server.on('upgrade', (request, socket, head) => {
   let path;
   try { path = new URL(request.url, 'http://relay').pathname; } catch { return socket.destroy(); }
-  if (path !== '/__cronus/ws') return socket.destroy();
-  if (!allowedHosts.length) {
+  if (!['/__cronus/ws', '/__cronus/udp'].includes(path)) return socket.destroy();
+  const destination = path === '/__cronus/udp' ? process.env.CRONUS_UPSTREAM_URL : undefined;
+  if (!allowedHosts.length || (path === '/__cronus/udp' && !destination)) {
     socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
     return socket.destroy();
   }
-  wss.handleUpgrade(request, socket, head, client => attachProxy(client, {allowedHosts}));
+  wss.handleUpgrade(request, socket, head, client => attachProxy(client, {allowedHosts, destination}));
 });
 
 server.listen(port, () => console.log('Cronus WS relay listening on ' + port + '; ' + allowedHosts.length + ' destination hosts allowlisted'));
