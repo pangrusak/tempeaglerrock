@@ -36,5 +36,5 @@ test('rejects non-websocket, credentialed, path-bearing, and private destination
 
 test('rejects unsafe headers', () => {
   assert.throws(() => sanitizeHeaders({'x-forwarded-for': '127.0.0.1'}));
-  assert.throws(() => sanitizeHeaders({Authorization: 'x\\r\\nInjected: y'}));
+  assert.throws(() => sanitizeHeaders({Authorization: 'x\r\nInjected: y'}));
 });
