@@ -1019,6 +1019,8 @@ function cronusCompiler() {
         detail,  // 'absent' | 'version_mismatch' | 'invalid_entry' | 'read_error' | 'idb_unavailable' | 'write_error' | 'cache_disabled' | 'probe_unsupported'
         compileMs,
         bytesReadMs,
+        idbReadMs: (r && r.idbReadMs) || 0,
+        verifyMs: (r && r.verifyMs) || 0,
         totalCompileMs,
         compileCount,
         dbDisabled,
@@ -1068,20 +1070,25 @@ function cronusCompiler() {
             return await freshCompile(url, 'absent', cacheMode, item);
           }
           if (cacheEnabled && cacheMode === 'bytes') {
+            const tGet0 = performance.now();
             const got = await idbGet('wasm-bytes', key);
+            const idbReadMs = performance.now() - tGet0;
             if (got.status === 'present') {
               const hit = got.value;
               const bytes = hit && (hit.bytes instanceof ArrayBuffer ? new Uint8Array(hit.bytes) : (hit.bytes instanceof Uint8Array ? hit.bytes : null));
-              if (hit && hit.version === version && hit.url === url && bytes) {
+              const tVerify0 = performance.now();
+              const valid = !!(hit && hit.version === version && hit.url === url && bytes);
+              const verifyMs = performance.now() - tVerify0;
+              if (valid) {
                 const t0 = performance.now();
                 const module = await WebAssembly.compile(bytes);
                 const compileMs = performance.now() - t0;
-                return { module, outcome: 'idb_hit_bytes', detail: null, compileMs, bytesReadMs: 0 };
+                return { module, outcome: 'idb_hit_bytes', detail: null, compileMs, bytesReadMs: 0, idbReadMs, verifyMs };
               }
-              return await freshCompile(url, hit && hit.version !== version ? 'version_mismatch' : 'invalid_entry', cacheMode, item);
+              return await freshCompile(url, hit && hit.version !== version ? 'version_mismatch' : 'invalid_entry', cacheMode, item, idbReadMs, verifyMs);
             }
-            if (got.status === 'idb_unavailable' || got.status === 'read_error') return await freshCompile(url, got.status, cacheMode, item);
-            return await freshCompile(url, 'absent', cacheMode, item);
+            if (got.status === 'idb_unavailable' || got.status === 'read_error') return await freshCompile(url, got.status, cacheMode, item, idbReadMs, 0);
+            return await freshCompile(url, 'absent', cacheMode, item, idbReadMs, 0);
           }
           return await freshCompile(url, cacheEnabled ? 'probe_unsupported' : 'cache_disabled', cacheMode, item);
         })();
@@ -1094,7 +1101,7 @@ function cronusCompiler() {
     while (pending.length) await settle();
   };
 
-  async function freshCompile(url, detail, cacheMode, item) {
+  async function freshCompile(url, detail, cacheMode, item, idbReadMs, verifyMs) {
     const tRead = performance.now();
     const bytes = self.cronusReadSync(url);
     const bytesReadMs = performance.now() - tRead;
@@ -1106,7 +1113,7 @@ function cronusCompiler() {
       try { item.bytesForCache = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); } catch { item.bytesForCache = null; }
     }
     try { bytes.buffer.transfer(0); } catch {}
-    return { module, outcome: 'fresh_compile', detail, compileMs, bytesReadMs };
+    return { module, outcome: 'fresh_compile', detail, compileMs, bytesReadMs, idbReadMs: idbReadMs || 0, verifyMs: verifyMs || 0 };
   }
 }
 
@@ -1131,7 +1138,9 @@ window.cronusProgram = (async () => {
       wasmCompileMs: 0,
       wasmCompileCount: 0,
       wasmBytesReadMs: 0,
-      wasmByteHitCompileMs: 0
+      wasmByteHitCompileMs: 0,
+      wasmIdbReadMs: 0,
+      wasmVerifyMs: 0
     },
     cache: {},
     notes: { idbStatus: 'unknown', cacheMode: 'unknown', idbReadFailures: 0, idbWriteFailures: 0, idbAbsent: 0, idbVersionMismatch: 0, idbInvalid: 0 }
@@ -1224,11 +1233,24 @@ window.cronusProgram = (async () => {
       await cache.delete(key);
       throw new Error("the stored game package is damaged, reload to fetch it again");
     }
+    // On warm hit the versioned cache key already identifies the build; skip extra prefix read.
+    // On miss/download we just wrote it and validated via download path.
+    if (bootMetrics.cache.main !== 'hit' && layout.version) {
+      const prefix = new TextDecoder().decode(await blob.slice(0, layout.version.length).arrayBuffer());
+      if (prefix !== layout.version) {
+        await cache.delete(key);
+        throw new Error("the stored game package is from another build, reload to download it again");
+      }
+    }
     const out = URL.createObjectURL(blob);
     markBoot('package_ready');
     return out;
   };
   const checkExtra = async (url, version) => {
+    const qOff = (new URLSearchParams(window.__EAGLER_PAGE_QUERY ?? (location.search || ""))).get("proxy") === "";
+    if (qOff || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return say(`offline: skipping network version check for ${url}`);
+    }
     for (let i = 0; ; i++) {
       const res = await fetch(url, { headers: { Range: `bytes=0-${version.length - 1}` } }).catch(() => null);
       if (res && res.status < 500 && res.status !== 429) {
@@ -1465,6 +1487,8 @@ window.cronusProgram = (async () => {
         if (typeof data.compileCount === 'number') bootMetrics.counts.wasmCompileCount = data.compileCount;
         if ((outcome === 'idb_hit_bytes') && typeof data.compileMs === 'number') bootMetrics.counts.wasmByteHitCompileMs = (bootMetrics.counts.wasmByteHitCompileMs || 0) + data.compileMs;
         if (typeof data.bytesReadMs === 'number') bootMetrics.counts.wasmBytesReadMs = (bootMetrics.counts.wasmBytesReadMs || 0) + data.bytesReadMs;
+        if (typeof data.idbReadMs === 'number') bootMetrics.counts.wasmIdbReadMs = (bootMetrics.counts.wasmIdbReadMs || 0) + data.idbReadMs;
+        if (typeof data.verifyMs === 'number') bootMetrics.counts.wasmVerifyMs = (bootMetrics.counts.wasmVerifyMs || 0) + data.verifyMs;
 
         const done = waiting.get(data.url);
         waiting.delete(data.url);
@@ -1485,7 +1509,9 @@ window.cronusProgram = (async () => {
     compiling.postMessage({ urls, version: String((typeof cronusHash !== 'undefined' && cronusHash) || (typeof self.cronusBuildVersion !== 'undefined' && self.cronusBuildVersion) || '0'), cache: q.get('wasmcache') !== '0' });
   };
   const from = 'scriptDirectory = new URL(".", _scriptName).href;';
+  markBoot('glue_fetch_start');
   const glue = await (await fetch(`${program}.js`)).text();
+  markBoot('glue_fetch_end');
   if (!glue.includes(from)) throw new Error(`${program}.js no longer sets scriptDirectory the way single.js expects`);
   markBoot('index_ready');
   bootMetrics.counts.packedEntries = packed;
@@ -1774,6 +1800,7 @@ var Module = (() => {
         ['Package lookup', msText(pkgLookup)],
         ['Package blob creation/read', msText(pkgBlob)],
         ['Asset indexing', msText(indexMs)],
+        ['Glue fetch', msText(dt('glue_fetch_start','glue_fetch_end'))],
         ['Cold WASM modules loaded (engine log)', String(coldModules || 0)],
         ['Compiler-path results (cronusCompileModules)', String(compilePathTotal)],
         ['  returned (success)', String(counts.wasmModulesReturned || 0)],
@@ -1782,9 +1809,13 @@ var Module = (() => {
         ['  in-memory hits', String(counts.wasmCacheHitsMem || 0)],
         ['  fresh compiles', String(counts.wasmFreshCompiles || 0)],
         ['  compile failures', String(counts.wasmCompileFailures || 0)],
+        ['IDB byte read time (sum)', msText(counts.wasmIdbReadMs || 0)],
+        ['Cache verify time (sum)', msText(counts.wasmVerifyMs || 0)],
         ['Fresh compile time (sum)', msText(compileMs)],
         ['Byte-cache hit compile time (sum)', msText(counts.wasmByteHitCompileMs || 0)],
         ['Compile wall (start→last result)', msText(compileWallMs)],
+        ['Final compile result → menu', (marks.menu_ready != null && marks.wasm_compile_last_result != null) ? msText(marks.menu_ready - marks.wasm_compile_last_result) : 'pending'],
+        ['First picture', marks.first_picture != null ? msText(marks.first_picture - (marks.script_start||0)) : 'pending'],
         ['WASM cache mode', cacheMode],
         ['WASM storage status', idbStatus],
         ['IDB misses (absent)', String(notes.idbAbsent || 0)],
@@ -1956,6 +1987,7 @@ var Module = (() => {
         if (!pictured) {
           if (blank(bmp)) return;
           pictured = now;
+          try { if (self.__cronusBootMetrics && !self.__cronusBootMetrics.marks.first_picture) self.__cronusBootMetrics.marks.first_picture = now; } catch {}
           log(`[page] first picture after ${ms()} ms`);
           stage("Building the menu", "Built the menu");
           if (menu) menuStarted();
