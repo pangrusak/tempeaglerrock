@@ -36,7 +36,7 @@ export async function validateDestination(raw, lookup = dns.lookup, allowedHosts
   if (typeof raw !== 'string' || raw.length > MAX_URL) throw new Error('invalid destination');
   let url;
   try { url = new URL(raw); } catch { throw new Error('invalid destination'); }
-  if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.hash || url.pathname !== '/' || url.search) {
+  if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.hash) {
     throw new Error('destination must be ws/wss with no credentials or path');
   }
   const hostname = normalizeHost(url.hostname);
