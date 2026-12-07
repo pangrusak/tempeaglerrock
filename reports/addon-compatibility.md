@@ -112,6 +112,7 @@ In `index.html` (JS importer):
 - Added SHA-256 verification when re-sending saved imports (storage dialog and `reimportSaved()` path).
 - Made SHA-256 computation tolerant when `crypto.subtle` is unavailable.
 - Improved status/log wording to distinguish: scanned/saved/handed to engine vs engine acceptance/activation (unknown).
+- **Temp-file lifetime fix (evidence-based):** no longer unlink MEMFS import file in `finally` immediately after `cronus_open_document`. Boot-wasm strings show queued async import (`[shell] too many files are waiting to be imported, skipped %s`), so immediate unlink is unsafe. JS now cleans stale files in `/tmp/cronus-import` before the next handoff (and once before batch re-send), keeps unique names, and leaves the current handoff file for engine pickup.
 
 Still not implemented (engine-owned or needs runtime hooks):
 - Actual pack registration/activation result reporting from engine.
@@ -125,6 +126,21 @@ Still not implemented (engine-owned or needs runtime hooks):
 - **Implemented:** no JS double-extraction; JS now provides better diagnostics and safer handoff to existing engine API (`cronus_open_document`).
 - **Not possible in this repo:** modify `ExternalContentManager`/world import/pack activation/Script API/Molang/entity registration internals (compiled in `libminecraftpe.so` / wasm package binaries, no source).
 - **Risk note:** patching shipped WASM/native engine binaries blindly is high-risk for save corruption/runtime crashes and was not attempted.
+
+## Runtime smoke (local headless Playwright, not Chromebook)
+
+A real local runtime test was attempted with Playwright Chromium (headless) against `http://127.0.0.1:8000/` (COOP/COEP server), importing a minimal valid resource pack (`test-rp.mcpack`, 734 bytes, dirt texture replacement manifest).
+
+Observed:
+- Page reached runtime-ready state (`Module.FS`/`Module.ccall` available), `crossOriginIsolated=true`.
+- JS importer parsed manifest (`EaglerRock Test RP [resources] uuid=... version=1.0.0`) and saved archive metadata to OPFS.
+- Engine shell logged `[shell] importing test-rp-...mcpack` after `cronus_open_document` handoff (confirms engine received/began processing).
+- MEMFS temp dir was empty at later probe (engine may have consumed/moved file).
+
+Not proven by this smoke:
+- pack extraction, registration, world activation, or visible in-game texture change (no world loaded / no in-game verification).
+
+Fixtures created locally (`/tmp`): `test-rp.mcpack` (dirt texture override RP), `test-bp.mcpack` (data pack with function), `test-bp-simple.mcpack`, `test-combined.mcaddon` (nested RP+BP). Not in-game verified.
 
 ## Phase 6: Persistence / offline
 
