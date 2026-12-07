@@ -13,7 +13,6 @@ function publicAddress(address) {
     if (a === 169 && b === 254) return false;
     if (a === 172 && b >= 16 && b <= 31) return false;
     if (a === 192 && (b === 0 || b === 168 || (b === 88 && c === 99))) return false;
-    if (a === 192 && b === 0 && c === 2) return false;
     if (a === 198 && (b === 18 || b === 19 || b === 51)) return false;
     if (a === 203 && b === 0 && c === 113) return false;
     return true;
@@ -21,10 +20,8 @@ function publicAddress(address) {
   if (version === 6) {
     const value = address.toLowerCase().split('%')[0];
     const first = Number.parseInt(value.split(':')[0] || '0', 16);
-    // Only global-unicast 2000::/3 is eligible. This excludes mapped IPv4,
-    // loopback, unspecified, ULA, link-local, multicast and reserved space.
     if (first < 0x2000 || first > 0x3fff) return false;
-    if (/^2001:(?:0|2|db8|10|[1-1][0-9a-f])(?::|$)/.test(value)) return false;
+    if (/^2001:(?:0|2|10|1[1-9a-f]|20|db8)(?::|$)/.test(value)) return false;
     if (value.startsWith('2002:') || value.startsWith('3fff:')) return false;
     return true;
   }
@@ -32,7 +29,7 @@ function publicAddress(address) {
 }
 
 function normalizeHost(hostname) {
-  return hostname.replace(/^\\[|\\]$/g, '').toLowerCase().replace(/\\.$/, '');
+  return hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
 }
 
 export async function validateDestination(raw, lookup = dns.lookup, allowedHosts = []) {
@@ -65,7 +62,7 @@ export function sanitizeHeaders(input = {}) {
   const output = {};
   for (const [key, value] of Object.entries(input)) {
     const lower = key.toLowerCase();
-    if (!allowedHeaders.has(lower) || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) || typeof value !== 'string' || value.length > 512 || /[\\r\\n\\0]/.test(value)) throw new Error('header not allowed');
+    if (!allowedHeaders.has(lower) || typeof value !== 'string' || value.length > 512 || /[\r\n\0]/.test(value)) throw new Error('header not allowed');
     output[key] = value;
   }
   return output;
