@@ -1232,15 +1232,9 @@ window.cronusProgram = (async () => {
       await cache.delete(key);
       throw new Error("the stored game package is damaged, reload to fetch it again");
     }
-    // On warm hit the versioned cache key already identifies the build; skip extra prefix read.
-    // On miss/download we just wrote it and validated via download path.
-    if (bootMetrics.cache.main !== 'hit' && layout.version) {
-      const prefix = new TextDecoder().decode(await blob.slice(0, layout.version.length).arrayBuffer());
-      if (prefix !== layout.version) {
-        await cache.delete(key);
-        throw new Error("the stored game package is from another build, reload to download it again");
-      }
-    }
+    // cronus.pak is raw data and has no embedded version stamp. layout.version
+    // is used to version the cache key, not compared with the package's first bytes.
+    // The extra package has a separate embedded stamp and is checked independently.
     const out = URL.createObjectURL(blob);
     markBoot('package_ready');
     return out;
