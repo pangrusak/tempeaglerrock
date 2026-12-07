@@ -2570,10 +2570,10 @@ var Module = (() => {
         try {
           if (!KINDS.test(name)) throw new Error("unsupported file type");
           log(`[page] importing ${name}, ${file.size} bytes`);
-          const data = new Uint8Array(await file.arrayBuffer());
-          if (sessionHandoffBytes + data.byteLength > MAX_SESSION_HANDOFF) {
+          if (sessionHandoffBytes + file.size > MAX_SESSION_HANDOFF) {
             throw new Error(`this runtime session has reached its ${Math.round(MAX_SESSION_HANDOFF / 1024 / 1024)} MiB addon handoff memory limit; reload the game before importing more packs`);
           }
+          const data = new Uint8Array(await file.arrayBuffer());
           const scan = scanZipBytes(data);
           const manifestInfos = [];
           for (const m of scan.manifests.slice(0, 16)) {
