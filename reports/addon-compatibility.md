@@ -254,3 +254,21 @@ This is a safety bound, not a measured optimal memory budget. It intentionally
 favors protecting the 4 GiB Chromebook from unbounded MEMFS growth over allowing
 unlimited queued imports. The budget is conservative and may need adjustment
 after testing representative large worlds/addons on the target device.
+
+
+## Follow-up: cap manifest decompression while streaming (2026-12-07)
+
+The manifest inspection path previously called `Response(stream).arrayBuffer()`
+and checked the 2 MiB manifest limit only *after* full decompression. A malicious
+ZIP could lie about its uncompressed size and force a much larger allocation
+before the check.
+
+Changed `inflateEntry` to read the decompression stream incrementally, stop and
+cancel as soon as the configured output limit is exceeded, and assemble the
+result only after it has stayed within the limit. Manifest inspection now passes
+a 2 MiB hard output limit. Stored manifests are checked against the same limit.
+
+Commit: `6c97e2d7e9731ef9f06b829c70e304059b97b3e8`.
+
+This only bounds JS-side manifest inspection. It does not constrain the
+engine's own archive extraction path, which remains compiled and engine-owned.
