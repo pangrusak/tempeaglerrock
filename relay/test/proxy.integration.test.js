@@ -11,9 +11,11 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   await once(upstreamServer, 'listening');
   const upstreamPort = upstreamServer.address().port;
   let upstreamSocket;
+  let upstreamRequest;
 
-  upstreamServer.on('connection', (socket) => {
+  upstreamServer.on('connection', (socket, request) => {
     upstreamSocket = socket;
+    upstreamRequest = request;
     socket.send('upstream-text');
     socket.send(Buffer.from([0, 1, 255]), {binary: true});
   });
@@ -29,8 +31,13 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
           const requested = new URL(raw);
           assert.deepEqual(allowedHosts, ['allowed.example']);
           assert.equal(requested.hostname, 'allowed.example');
+          assert.equal(requested.pathname, '/socket');
+          assert.equal(requested.search, '?session=test');
+          const destinationUrl = new URL(`ws://127.0.0.1:${upstreamPort}`);
+          destinationUrl.pathname = requested.pathname;
+          destinationUrl.search = requested.search;
           return {
-            url: new URL(`ws://127.0.0.1:${upstreamPort}/integration-test`),
+            url: destinationUrl,
             address: '127.0.0.1',
             family: 4
           };
@@ -62,6 +69,8 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
 
   const textFrame = (await clientMessages.next()).value;
   const binaryFrame = (await clientMessages.next()).value;
+  assert.equal(upstreamRequest.url, '/socket?session=test');
+  assert.equal(upstreamRequest.headers.authorization, 'Bearer test');
   assert.equal(textFrame[0].toString(), 'upstream-text');
   assert.equal(textFrame[1], false);
   assert.deepEqual(textFrame[0], Buffer.from('upstream-text'));
