@@ -5,131 +5,178 @@ Branch: `main` (no commit/push made)
 
 ## Scope / honesty
 
-This pass audited the existing addon import path and implemented the highest-impact JS-side hardening/persistence improvements that are technically achievable in this repository.
+This pass combines static engine evidence from the shipped binaries with JS-side importer hardening. It does **not** claim real in-game addon compatibility.
 
-**Important constraint (blocking):** this repo does not contain the Cronus/Minecraft engine source. The game engine is compiled into package-delivered WASM/native binaries (`cronus_boot.wasm`, `libminecraftpe.so`, etc. inside `cronus.pak`/`cronus-extra.pak`). The JS side only hands files to the engine via `Module.ccall("cronus_open_document", ...)`. I cannot modify engine-level manifest parsing, pack registration, entity/block/item registries, Molang, render/animation controllers, Script API runtime, or world-pack activation semantics from this repo. No engine-level feature is labeled compatible without in-game evidence.
+**Hard blocker:** this repo does not contain the Cronus/Minecraft engine source. The game engine is shipped as compiled binaries inside `cronus.pak` (notably `code/cronus_boot.wasm`, decompressed 39,473,499 bytes; `lib/libminecraftpe.so`, decompressed 342,231,392 bytes). `cronus_open_document` is exported by `cronus_boot.wasm`; the Bedrock addon/pack logic is in `libminecraftpe.so`. I can harden the JS bridge and document evidence, but I cannot safely modify compiled engine registration/activation/Molang/Script API behavior from this repo. No feature is marked "supported and verified" without in-game evidence.
 
-## Phase 1 audit (existing implementation)
+## Phase 1: Engine architecture (evidence)
 
-### Import pipeline (traced)
+### Entry points / bridge
 
-1. **UI entry point**: drag/drop only (`window` `dragover`/`drop`) plus a drop overlay (`#drop`). Accepted extensions: `.mcaddon`, `.mcpack`, `.mcworld`, `.mctemplate`.
-2. **Queueing**: dropped files before runtime ready were queued; after `onRuntimeInitialized` the importer is activated (`imports()` called).
-3. **JS handoff**: for each file, JS read full `ArrayBuffer` -> `Uint8Array`, created `/tmp/cronus-import` in Emscripten MEMFS, wrote file as `/tmp/cronus-import/<file.name>`, then called native:
-   - `Module.ccall("cronus_open_document", null, ["string"], ["/tmp/cronus-import/<name>"])`
-4. **Native side**: compiled engine (black box in this repo). No source, no JS shim for manifest/dependency/pack registration visible.
-5. **Persistence**: original import archives were written to `/tmp` (MEMFS, ephemeral). Existing OPFS save sync persists `/data/internal` and `/data/external` game data (including packcache handling) but not `/tmp/cronus-import`.
-6. **Errors/validation**: JS caught only local FS/ccall exceptions; no ZIP validation, no manifest validation, no unsafe-path checks, no dependency checks, no native success/failure signal, no user-visible progress beyond console notice.
+- JS UI/importer (`index.html`): accepts `.mcaddon/.mcpack/.mcworld/.mctemplate` (drag/drop + file picker), validates/scans archive, persists original archive to OPFS `cronus-imports`, writes archive to Emscripten MEMFS `/tmp/cronus-import/<unique-name>`, then calls:
+  - `Module.ccall("cronus_open_document", null, ["string"], [path])`
+- `cronus_open_document` is a WASM export of `code/cronus_boot.wasm` (export table contains `cronus_open_document`).
+- `cronus_boot.wasm` strings show import queue/shell handling:
+  - `[shell] importing %s`
+  - `[shell] could not import %s`
+  - `[shell] too many files are waiting to be imported, skipped %s`
+  - `.mcaddon .mctemplate .mcworld` / `.mcpack` strings present.
+- `libminecraftpe.so` (engine) contains real addon/pack/world import symbols/strings (evidence of engine-side capability):
+  - `void ExternalContentManager::_importMCAddon(std::shared_ptr<ImportContext>, const Core::Path &, bool, const std::string &)`
+  - `ExternalContentManager::_importMCPack(...)`
+  - `ExternalContentManager::importContent(...)` (`auto` and `virtual` signatures present)
+  - `FileArchiver::_importWorld(...)`
+  - `Legacy::WorldImporter::importWorld(...)`
+  - `OreUI::WorldTransferFacet::importWorld()`
+  - `ContentTracker::_importPack()`
+  - source path string: `D:\a\_work\1\s/handheld/src-client/common/client/resources/ExternalContentManager.cpp`
+  - pack/world state files: `world_behavior_packs.json`, `world_resource_packs.json`, `world_behavior_pack_history.json`, `world_resource_pack_history.json`, `global_resource_pack_settings.json`
+  - pack dirs/labels: `resource_packs/`, `behavior_packs/`, `development_resource_packs`, `resource_pack_download_cache`
 
-### Code paths (exact)
+### Architecture (actual observed / inferred)
 
-- `index.html` ~1828-1888 (before this pass): import queue/drop/send implementation.
-- `index.html` ~2344: `imports()` activation on runtime init.
-- `index.html` ~1500+: OPFS persistence (`persist`) for `/data/internal`, `/data/external` only; no import-archive store.
-- `cronus_open_document`: only reference in repo is JS `ccall` in `index.html`; implementation is inside compiled WASM engine.
+```
+File selection (drag/drop or file picker)
+  -> JS reads ArrayBuffer (Uint8Array)
+  -> JS ZIP scan (EOCD/CD/local header, unsafe paths, ZIP64 locator/record basic support, size caps)
+  -> JS manifest.json detection + best-effort manifest parse (type/uuid/version/deps)
+  -> JS saves original archive + metadata to OPFS (cronus-imports) [best effort]
+  -> JS writes archive to MEMFS /tmp/cronus-import/<unique>.{mcaddon|mcpack|mcworld|mctemplate}
+  -> JS calls Module.ccall("cronus_open_document", path)
+  -> cronus_boot.wasm shell/import queue (observed strings)
+  -> engine ExternalContentManager / FileArchiver / WorldImporter (symbols in libminecraftpe.so)
+  -> engine extraction/pack registration/activation/world import (engine-owned, not observable from JS)
+  -> gameplay result (NOT verified in this environment)
+```
 
-### Existing engine/content observations (static)
-
-- Packaged game assets/manifests exist inside `cronus.pak` (vanilla/chemistry/experimental behavior/resource pack manifests and content visible in package index), confirming the engine understands Bedrock pack structures internally.
-- No repo-side code for Script API runtime, Molang evaluator, entity/block/item registration, or archive extraction was found (expected: compiled engine).
-
-## Feature-by-feature compatibility matrix (honest)
+## Phase 2: Evidence-based compatibility matrix
 
 | Area | Status | Evidence / limitation |
 |---|---|---|
-| Drag/drop import of `.mcaddon/.mcpack/.mcworld/.mctemplate` | **Partially supported (JS handoff)** | JS accepts extensions and calls native `cronus_open_document`. Actual engine acceptance/behavior not verified in-game in this pass. |
-| File-picker import (non drag/drop) | **Supported (JS UI)** | Added `Import addon` button + hidden file input (this pass). |
-| ZIP safety scan (path traversal / corrupted central dir) | **Supported (JS precheck, basic)** | Added central-directory scan; rejects unsafe paths (`..`, absolute, drive paths) and damaged/missing ZIP directory. Not a full ZIP extractor/virus scanner. |
-| Manifest presence detection | **Partially supported (JS detection only)** | Detects `manifest.json` entries in archive central directory and warns if none found; does not parse/validate full manifest schema or engine compatibility. |
-| Manifest schema/dependency/UUID/version validation | **Unsupported / not implemented** | No engine schema validator in repo; JS only checks archive structure + manifest presence. Engine behavior unknown. |
-| Import archive persistence (original file) | **Supported (JS/OPFS best-effort)** | Original archive bytes + metadata saved to OPFS `cronus-imports` (name, size, sha256, timestamp, scan summary). Storage failures reported; import still attempted. |
-| Manual re-send of saved imports after reload | **Partially supported (JS/manual)** | Storage dialog can re-send saved archives to `cronus_open_document` when runtime is ready. No automatic replay (to avoid duplicate engine side effects). Engine-side dedupe/activation unknown. |
-| Resource/behavior pack extraction & registration | **Unknown / engine-owned** | Performed by compiled engine after `cronus_open_document`. No source to audit/modify. |
-| Pack dependency resolution / ordering / activation | **Unknown / engine-owned** | Not observable/modifiable in repo. |
-| Custom entities/items/blocks/components | **Unknown / engine-owned** | Engine internals compiled; no test harness proving in-game registration in this environment. |
-| Animations / animation controllers / render controllers / Molang | **Unknown / engine-owned** | Compiled engine; not testable here. |
-| Script API runtime/modules/events | **Unknown / likely engine-limited** | No JS runtime bridge or engine source in repo. Cannot implement against unknown engine APIs safely. |
-| World/template import with attached packs | **Unknown / engine-owned** | JS hands `.mcworld/.mctemplate` to engine; actual load/pack association not verified. |
-| Offline import after files already imported | **Partially supported** | Saved original archives can be re-sent offline (JS side). Engine must already be available offline (root PWA/package cache work from previous pass). Engine extraction/activation persistence still engine-owned. |
-| Corrupted/unsafe archive rejection | **Supported (JS precheck)** | Unsafe paths/corrupted ZIP directory rejected before native handoff. |
-| Duplicate UUID / missing dependency detection | **Unsupported** | Requires manifest parsing + engine pack index knowledge; not implemented. |
+| File accepted by importer (drag/drop) | **Supported (JS)** | `index.html` import handler accepts `.mcaddon/.mcpack/.mcworld/.mctemplate`. |
+| File accepted by importer (file picker) | **Supported (JS)** | `Import addon` button + hidden file input (`#import-file`). |
+| Archive handed to engine (`cronus_open_document`) | **Supported (JS path), engine result unknown** | JS calls `ccall("cronus_open_document")`; no success return/status exposed. |
+| `.mcaddon` / `.mcpack` / `.mcworld` / `.mctemplate` engine handling | **Supported but unverified (engine symbols present)** | `libminecraftpe.so` contains `ExternalContentManager::_importMCAddon/_importMCPack/importContent`, `FileArchiver::_importWorld`, `WorldImporter::importWorld`; no in-game test run. |
+| ZIP safety (path traversal, corrupted CD/EOCD/local header mismatch) | **Partially supported (JS precheck)** | JS rejects unsafe paths, damaged EOCD/CD/local header/name mismatch, out-of-bounds entries. Not a full ZIP security audit. |
+| ZIP64 | **Partially supported (JS precheck)** | JS detects ZIP64 locator/record and parses common 0xFFFFFFFF/0xFFFF cases; not exhaustively tested. |
+| Decompression bomb / excessive size | **Partially supported (JS guard)** | JS enforces archive/entry size caps (512 MiB archive / 256 MiB entry). Does not control engine extraction memory. |
+| Manifest presence detection | **Supported (JS)** | Central-directory scan finds `manifest.json` entries. |
+| Manifest parse (UUID/version/type/dependencies) | **Partially supported (JS best-effort)** | JS reads/parses manifest entries (stored/deflate-raw via `DecompressionStream`) and logs UUID/version/module types/dependencies. No schema conformance/engine compatibility validation. |
+| Dependency resolution / ordering / activation | **Unknown / engine-owned** | Symbols/state files exist; JS only reports detected dependencies. Not verified in-game. |
+| Nested `.mcpack` inside `.mcaddon` | **Partially supported** | JS detects/reports nested package entries; engine `_importMCAddon` exists (likely engine handles). No JS double-extraction. |
+| Resource packs (textures/sounds/models/UI) | **Unknown / engine-owned** | Engine has pack systems; no in-game demonstration in this environment. |
+| Behavior packs (scripts/functions/loot/recipes/entities/components) | **Unknown / engine-owned** | Engine has pack systems/import symbols; no in-game demonstration. |
+| Custom entities/items/blocks/components | **Unknown / engine-owned** | No engine source/hooks; no in-game test. |
+| Animations / animation controllers / render controllers / Molang | **Unknown / engine-owned** | No engine source/hooks; no in-game test. |
+| Script API | **Unknown / likely engine-dependent** | No Script API bridge in JS; engine internals compiled. Not tested. |
+| World imports (`.mcworld`) with attached packs | **Unknown but engine symbols present** | `FileArchiver::_importWorld` / world importer symbols present. Not verified. |
+| Templates (`.mctemplate`) | **Unknown but format recognized** | `.mctemplate` accepted by JS and present in engine strings. Not verified. |
+| Multiple simultaneously enabled packs | **Unknown** | Engine strings indicate pack management UI/state; no runtime verification. |
+| Persistence of original import archive across reload/restart | **Supported (JS/OPFS best-effort)** | Archives + metadata saved in OPFS `cronus-imports`; SHA-256 stored. |
+| Re-send saved import after reload/offline | **Partially supported (manual, JS)** | Storage dialog and reimport path verify SHA-256 when available and hand file to engine. No auto-replay. Engine dedupe/activation unknown. |
+| Avoid duplicate MEMFS filename collisions | **Supported (JS)** | Unique temp filename (`name-timestamp-rand.ext`) used per handoff. |
 
-## Phase 2 test fixtures / tests
+## Phase 3: Test addons / fixtures
 
-### Created local fixtures (temporary, `/tmp`) for JS scan validation
+### Existing / created in this pass (local fixtures)
 
-- `valid.mcpack` (manifest + texture path)
-- `unsafe.mcpack` (contains `../evil.txt`)
-- `nomanifest.mcaddon` (valid zip, no manifest)
-- `corrupt.mcpack` (not a zip)
-- `dupe.mcaddon` (two manifests with duplicate header UUID)
+Created under `/tmp` for JS-side validation:
+- `valid.mcpack` - valid ZIP, one `manifest.json` (resource pack) + texture path.
+- `unsafe.mcpack` - ZIP containing `../evil.txt` (path traversal).
+- `nomanifest.mcaddon` - valid ZIP, no `manifest.json`.
+- `corrupt.mcpack` - not a ZIP.
+- `dupe.mcaddon` - ZIP containing two manifests with duplicate header UUID (detection/parse case).
 
-### JS-side test result (Node)
+### JS scan/parse results (Node)
 
-Command: `node /tmp/test-scan.mjs` (same scan logic as `index.html`)
+| Fixture | Result | Notes |
+|---|---|---|
+| `valid.mcpack` | PASS | Accepted; manifest detected (`manifest.json`); manifest parsed (stored entry) with UUID/version/type. |
+| `unsafe.mcpack` | PASS | Rejected: unsafe path `../evil.txt`. |
+| `nomanifest.mcaddon` | PASS | Accepted as ZIP; no manifest detected (warning path). |
+| `corrupt.mcpack` | PASS | Rejected: missing ZIP directory / too small. |
+| `dupe.mcaddon` | PASS | Accepted as ZIP; 2 manifests detected. Duplicate UUID is reported via parsed metadata but not blocked (engine semantics unknown). |
 
-| Fixture | Result |
-|---|---|
-| `valid.mcpack` | PASS - accepted, detected `manifest.json` |
-| `unsafe.mcpack` | PASS - rejected (`archive contains an unsafe path: ../evil.txt`) |
-| `nomanifest.mcaddon` | PASS - accepted as ZIP, `manifests=[]` (warning path) |
-| `corrupt.mcpack` | PASS - rejected (missing ZIP directory / too small) |
-| `dupe.mcaddon` | PASS - accepted as ZIP, detected 2 manifests (duplicate UUID not diagnosed; reported as limitation) |
+**Not created/run (blocked):** real in-game resource-pack texture change, behavior-pack gameplay change, custom entity/item/block, Molang/animation controller, Script API addon, `.mcworld` with attached packs, multiple enabled packs. These require a running Cronus engine session and in-game observation.
 
-### Repo regression/sanity checks
+## Phase 4: Importer fixes actually implemented (this pass)
 
-| Check | Result |
-|---|---|
-| `index.html` inline scripts + `sw.js` syntax (`node --check`) | PASS |
-| POC regression after changes (`/tmp/er-browser/test-poc-offline.js`) | PASS (exit 0, offline result JSON includes 13/13 offline tests `ok=true`) |
+In `index.html` (JS importer):
+- Added manifest parsing for `manifest.json` entries (stored or deflate-raw via `DecompressionStream` when available): logs pack name, UUID, version, module types, dependencies.
+- Added ZIP64 EOCD locator/record handling for common cases.
+- Added local-header validation (signature/name match/bounds checks).
+- Added size guards (archive/entry caps) for obvious bomb/oversize cases.
+- Added nested package detection (`.mcpack/.mcworld/.mctemplate` inside archives) and reporting.
+- Added unique MEMFS handoff filename to avoid collisions.
+- Added MEMFS cleanup (`unlink`) after handoff attempt.
+- Added SHA-256 verification when re-sending saved imports (storage dialog and `reimportSaved()` path).
+- Made SHA-256 computation tolerant when `crypto.subtle` is unavailable.
+- Improved status/log wording to distinguish: scanned/saved/handed to engine vs engine acceptance/activation (unknown).
 
-## Phase 3 implementation (completed in this pass)
+Still not implemented (engine-owned or needs runtime hooks):
+- Actual pack registration/activation result reporting from engine.
+- Dependency validation/enforcement beyond reporting detected dependencies.
+- Automatic replay of saved imports (intentionally avoided to prevent duplicate side effects).
+- Full manifest schema validation.
+- Engine extraction/memory behavior changes.
 
-Implemented (JS/launcher side only):
-- Added file-picker import UI (`Import addon` button + hidden multi-file input).
-- Hardened import names (sanitization, no path separators).
-- Added ZIP central-directory safety scan before engine handoff (unsafe paths / corrupted ZIP structure / out-of-bounds directory).
-- Added manifest presence detection (`manifest.json`) and user-visible warning when absent.
-- Persisted original import archives to OPFS `cronus-imports` with metadata (`name`, `size`, `sha256`, timestamp, scan summary); storage failures are surfaced in logs and do not claim success.
-- Added storage dialog “Saved addon imports” count and manual “Re-send saved imports” action (only when runtime ready; no auto-replay).
-- Kept drag/drop behavior and existing runtime activation queue.
+## Phase 5: Engine integration (attempted/possible)
 
-Not implemented (blocked by compiled engine / no source):
-- Native archive extraction/manifest/dependency/UUID/activation fixes.
-- Engine content registration (entities, blocks, items, recipes, components, loot/functions/scripts) beyond existing engine behavior.
-- Script API compatibility layer inside engine/runtime.
-- In-game verification of addon behavior.
+- **Implemented:** no JS double-extraction; JS now provides better diagnostics and safer handoff to existing engine API (`cronus_open_document`).
+- **Not possible in this repo:** modify `ExternalContentManager`/world import/pack activation/Script API/Molang/entity registration internals (compiled in `libminecraftpe.so` / wasm package binaries, no source).
+- **Risk note:** patching shipped WASM/native engine binaries blindly is high-risk for save corruption/runtime crashes and was not attempted.
 
-## Phases 4-7 status (blocked / not run)
+## Phase 6: Persistence / offline
 
-- **Phase 4 Script API**: BLOCKED. No engine Script API source/bindings in repo; cannot safely implement/claim versioned API support without engine hooks.
-- **Phase 5 Persistence/offline activation**: PARTIALLY IMPLEMENTED. Original archives are persisted in OPFS and can be manually re-sent offline; engine-side extraction/activation persistence remains engine-owned and UNVERIFIED.
-- **Phase 6 Performance/memory**: NOT MEASURED on target Chromebook. JS still reads selected archive into memory for MEMFS handoff (same fundamental constraint as before); no extra package-cache duplication added.
-- **Phase 7 Verification**: NOT RUN for in-game addon functionality. No real Bedrock addon gameplay tests were executed on Chromebook or in a full engine test harness here.
+- Original import archives are saved to OPFS `cronus-imports` with metadata (`name`, `size`, `sha256`, timestamp, scan summary). Best-effort; failures reported.
+- Manual re-send verifies SHA-256 before handing to engine (when hash available).
+- No auto-import on startup (avoids duplicate side effects / unknown engine idempotency).
+- `/offline-poc/` not modified.
+- Real offline/restart/eviction behavior for imported addons on Chromebook: **NOT RUN**.
 
-## Remaining blockers (precise)
+## Phase 7: Chromebook performance
 
-1. **No engine source in repo** for `cronus_open_document` / pack loader / content registries / Script API. This blocks real compatibility work beyond JS bridge hardening.
-2. **No automated in-game addon test harness** in this environment (would need runnable game session + scripted UI/input + observable engine state/log hooks).
-3. **Manifest/dependency/UUID semantics** cannot be validated fully in JS without reimplementing engine rules and risking false rejects; current JS scan is intentionally conservative/safety-focused.
-4. **Chromebook memory/performance and real addon behavior** untested.
+**NOT RUN on target 4 GB Chromebook.**
 
-## Reproducible local checks
+Known memory risks (current architecture):
+- JS reads selected archive into `ArrayBuffer`/`Uint8Array`.
+- Archive is scanned in JS and may be parsed for manifest JSON.
+- Archive is written to OPFS (best-effort) and then written to MEMFS for engine handoff.
+- Engine extraction/import memory use is unknown (compiled).
+
+Mitigations added: size caps, unique temp file cleanup, no duplicate package-cache work. No in-game memory measurement was possible here.
+
+## Exact blocker for "real addon support" claim
+
+1. No engine source for `ExternalContentManager` / import pipeline internals; only compiled binaries.
+2. No in-game automation/observable success signal from `cronus_open_document` (void call, no JS callback/status).
+3. No real Chromebook/runtime test session in this environment to prove pack registration/activation/gameplay.
+
+## Reproducible checks (local)
 
 ```powershell
-# Syntax checks
+# JS syntax checks
 $files = @(); $i=0
 Select-String -Path .\index.html -Pattern '<script(?![^>]*application/json)([^>]*)>(.*?)</script>' -AllMatches |
   ForEach-Object { $_.Matches } | ForEach-Object { $i++; $p="tmp-script-$i.js"; Set-Content $p $_.Groups[2].Value; $files += $p }
 $files | ForEach-Object { node --check $_ }
-node --check .\sw.js
 
-# POC regression (Node + Playwright test environment used in this repo session)
-/tmp/er-browser/node_modules/.bin/playwright --version  # if present
+# POC regression (after offline/PWA changes in this repo)
 node /tmp/er-browser/test-poc-offline.js
+
+# Static engine evidence (examples)
+python -c "b=open('cronus.pak','rb').read(); print(b'cronus_open_document' in b)" # may be false (symbol is in wasm inside pak)
+# Decompress cronus_boot.wasm/libminecraftpe.so with project decoder format, then:
+strings -n 6 /tmp/cronus_boot.wasm | grep cronus_open_document
+strings -n 6 /tmp/libminecraftpe.so.wasm | grep -E 'ExternalContentManager|_importMCAddon|_importMCPack|importContent|_importWorld'
 ```
 
-## Actual result
+## Result summary (by required success levels)
 
-- Real JS-side import hardening/persistence/UI improvements: **implemented**.
-- Broad Bedrock addon engine compatibility (entities/blocks/items/scripts/Molang/in-game activation): **not claimed**; blocked by compiled engine/no source and no in-game verification in this environment.
+- **Files accepted by importer:** YES for valid `.mcaddon/.mcpack/.mcworld/.mctemplate` passing JS checks (local syntax/scan fixtures pass).
+- **Files successfully extracted:** UNKNOWN (engine-owned).
+- **Packs registered by the engine:** UNKNOWN (engine-owned, no status API).
+- **Packs activated in a world:** UNKNOWN.
+- **Features actually working during gameplay:** NOT DEMONSTRATED.
+
+**This is not complete addon support.**

@@ -251,22 +251,37 @@ playing.</p></div></div>
       }
       const root = await navigator.storage.getDirectory();
       const dir = await root.getDirectoryHandle("cronus-imports");
-      let ok = 0;
+      let ok = 0, bad = 0;
       for (const meta of saved.slice().reverse()) {
+        let memPath = null;
         try {
           const file = await (await dir.getFileHandle(meta.key)).getFile();
           const data = new Uint8Array(await file.arrayBuffer());
+          // Verify integrity when hash is available.
+          if (meta.sha256 && crypto && crypto.subtle) {
+            const digest = await crypto.subtle.digest("SHA-256", data);
+            const actual = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+            if (actual !== meta.sha256) throw new Error(`SHA-256 mismatch (expected ${meta.sha256}, got ${actual})`);
+          }
           const name = (meta.name || meta.originalName || "import.mcpack").replace(/[^\w.\-()+# ]+/g, "_");
+          const dot = name.lastIndexOf(".");
+          const base = dot > 0 ? name.slice(0, dot) : name;
+          const ext = dot > 0 ? name.slice(dot) : "";
+          memPath = `/tmp/cronus-import/${base}-resend-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}${ext}`;
           Module.FS.mkdirTree("/tmp/cronus-import");
-          Module.FS.writeFile(`/tmp/cronus-import/${name}`, data);
-          Module.ccall("cronus_open_document", null, ["string"], [`/tmp/cronus-import/${name}`]);
+          Module.FS.writeFile(memPath, data);
+          Module.ccall("cronus_open_document", null, ["string"], [memPath]); // engine result opaque
           ok++;
         } catch (e) {
+          bad++;
           console.warn("[offline] could not re-send import", meta && meta.key, e);
+        } finally {
+          if (memPath && window.Module && Module.FS) { try { Module.FS.unlink(memPath); } catch {} }
         }
       }
-      state.textContent = ok ? `Re-sent ${ok} saved addon import(s) to the game. Engine-side activation/duplicates depend on Cronus behavior.` :
-        "No saved addon imports could be re-sent. Check the console for details.";
+      state.textContent = ok
+        ? `Handed ${ok} saved addon import(s) to the game${bad ? ` (${bad} failed)` : ""}. Engine-side activation/duplicates are not confirmed by this UI.`
+        : "No saved addon imports could be re-sent. Check the console for details.";
     } catch (e) {
       state.textContent = `Could not re-send saved imports: ${e}`;
     } finally {
@@ -1886,34 +1901,71 @@ var Module = (() => {
     return { restore, start, sync };
   })();
   const imports = (() => {
-    const KINDS = /\.(mcaddon|mcpack|mcworld|mctemplate)$/i, DIR = "/tmp/cronus-import";
+    const KINDS = /\.(mcaddon|mcpack|mcworld|mctemplate)$/i;
+    const DIR = "/tmp/cronus-import";
+    const MAX_ARCHIVE = 512 * 1024 * 1024; // 512 MiB safety cap
+    const MAX_ENTRY = 256 * 1024 * 1024;   // 256 MiB per entry safety cap
+    const waiting = [];
+    let ready = false, chain = Promise.resolve(), hideTimer = 0;
     const hint = document.getElementById("drop");
-    let ready = false, waiting = [], hideTimer = 0, chain = Promise.resolve();
-    const safeName = (name) => {
-      const base = String(name || "import").split(/[\\/]/).pop() || "import";
-      const clean = base.replace(/[^\w.\-()+# ]+/g, "_").replace(/^\.+$/, "_");
-      return clean.slice(0, 180) || "import";
+    const notice = (text) => {
+      hint.textContent = text;
+      hint.hidden = false;
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => { hint.hidden = true; }, 5000);
     };
+    const safeName = (name) => String(name || "import").split(/[\\/]/).pop().replace(/[^\w.\-()+# ]+/g, "_") || "import";
     const readU16 = (v, o) => v.getUint16(o, true);
     const readU32 = (v, o) => v.getUint32(o, true);
+    const readU64 = (v, o) => {
+      const lo = readU32(v, o), hi = readU32(v, o + 4);
+      if (hi > 0x1FFFFF) throw new Error("archive uses sizes too large to handle safely");
+      return hi * 0x100000000 + lo;
+    };
+    const sha256Hex = async (bytes) => {
+      if (!crypto || !crypto.subtle || !crypto.subtle.digest) return null;
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    };
     const scanZipBytes = (bytes) => {
       const size = bytes.byteLength;
       if (size < 22) throw new Error("file is too small to be a valid archive");
+      if (size > MAX_ARCHIVE) throw new Error(`archive is too large (${size} bytes); limit is ${MAX_ARCHIVE} bytes`);
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       let eocd = -1;
       for (let i = size - 22; i >= Math.max(0, size - 65557); i--) {
         if (readU32(view, i) === 0x06054b50) { eocd = i; break; }
       }
       if (eocd < 0) throw new Error("archive is missing its ZIP directory (corrupted or not a ZIP)");
-      const count = readU16(view, eocd + 10);
-      const cdSize = readU32(view, eocd + 12);
-      const cdOff = readU32(view, eocd + 16);
+      let count = readU16(view, eocd + 10);
+      let cdSize = readU32(view, eocd + 12);
+      let cdOff = readU32(view, eocd + 16);
+      // ZIP64: central dir values may be 0xFFFF/0xFFFFFFFF with a ZIP64 EOCD locator/record.
+      const needsZip64 = count === 0xFFFF || cdSize === 0xFFFFFFFF || cdOff === 0xFFFFFFFF;
+      if (needsZip64) {
+        // Locate ZIP64 EOCD locator (signature 0x07064b50) just before EOCD.
+        const loc = eocd - 20;
+        if (loc < 0 || readU32(view, loc) !== 0x07064b50) {
+          throw new Error("archive uses ZIP64 but its ZIP64 directory locator is missing or unsupported");
+        }
+        const zip64Off = readU64(view, loc + 8);
+        if (zip64Off + 56 > size || readU32(view, zip64Off) !== 0x06064b50) {
+          throw new Error("archive ZIP64 directory is missing or damaged");
+        }
+        count = readU64(view, zip64Off + 32);
+        cdSize = readU64(view, zip64Off + 40);
+        cdOff = readU64(view, zip64Off + 48);
+      }
       if (cdOff + cdSize > size) throw new Error("archive directory points outside the file");
-      const names = [];
+      const entries = [];
       let at = cdOff;
       for (let i = 0; i < count; i++) {
         if (at + 46 > size || readU32(view, at) !== 0x02014b50) throw new Error("archive directory is damaged");
+        const method = readU16(view, at + 10);
+        const compSize = readU32(view, at + 20);
+        const uncompSize = readU32(view, at + 24);
         const nameLen = readU16(view, at + 28), extraLen = readU16(view, at + 30), commentLen = readU16(view, at + 32);
+        let lfhOff = readU32(view, at + 42);
         const nameStart = at + 46;
         const nameEnd = nameStart + nameLen;
         if (nameEnd > size) throw new Error("archive directory is damaged");
@@ -1921,15 +1973,99 @@ var Module = (() => {
         if (name.startsWith("/") || /^[A-Za-z]:/.test(name) || name.split("/").includes("..")) {
           throw new Error(`archive contains an unsafe path: ${name}`);
         }
-        names.push(name);
+        // Basic ZIP64 per-entry field parsing (sizes/offset 0xFFFFFFFF)
+        let actualComp = compSize, actualUncomp = uncompSize, actualLfh = lfhOff;
+        const extraStart = nameEnd;
+        const extraEnd = extraStart + extraLen;
+        if (extraEnd > size) throw new Error("archive directory is damaged");
+        if (compSize === 0xFFFFFFFF || uncompSize === 0xFFFFFFFF || lfhOff === 0xFFFFFFFF) {
+          let p = extraStart;
+          while (p + 4 <= extraEnd) {
+            const id = readU16(view, p), sz = readU16(view, p + 2); p += 4;
+            if (p + sz > extraEnd) break;
+            if (id === 0x0001) {
+              let q = p;
+              if (uncompSize === 0xFFFFFFFF) { actualUncomp = readU64(view, q); q += 8; }
+              if (compSize === 0xFFFFFFFF) { actualComp = readU64(view, q); q += 8; }
+              if (lfhOff === 0xFFFFFFFF) { actualLfh = readU64(view, q); q += 8; }
+            }
+            p += sz;
+          }
+        }
+        if (actualUncomp > MAX_ENTRY) throw new Error(`archive entry is too large to process safely: ${name}`);
+        if (actualComp > size || actualLfh > size) throw new Error(`archive entry points outside the file: ${name}`);
+        // Validate local file header exists and name matches (basic integrity check).
+        if (actualLfh + 30 > size || readU32(view, actualLfh) !== 0x04034b50) {
+          throw new Error(`archive entry header is missing or damaged: ${name}`);
+        }
+        const lfhNameLen = readU16(view, actualLfh + 26);
+        const lfhExtraLen = readU16(view, actualLfh + 28);
+        const lfhNameStart = actualLfh + 30;
+        const lfhNameEnd = lfhNameStart + lfhNameLen;
+        if (lfhNameEnd > size) throw new Error(`archive entry header is damaged: ${name}`);
+        const lfhName = new TextDecoder().decode(bytes.subarray(lfhNameStart, lfhNameEnd)).replace(/\\/g, "/");
+        if (lfhName !== name) throw new Error(`archive entry name mismatch: ${name}`);
+        const dataStart = lfhNameEnd + lfhExtraLen;
+        const dataEnd = dataStart + actualComp;
+        if (dataEnd > size) throw new Error(`archive entry data is outside the file: ${name}`);
+        entries.push({ name, method, compSize: actualComp, uncompSize: actualUncomp, dataStart, dataEnd });
         at = nameEnd + extraLen + commentLen;
       }
-      const manifests = names.filter((n) => /(^|\/)manifest\.json$/i.test(n));
-      return { names, manifests };
+      const manifests = entries.filter((e) => /(^|\/)manifest\.json$/i.test(e.name));
+      const nestedPacks = entries.filter((e) => /\.(mcpack|mcworld|mctemplate)$/i.test(e.name));
+      return { entries, names: entries.map((e) => e.name), manifests, nestedPacks };
     };
-    const sha256Hex = async (bytes) => {
-      const digest = await crypto.subtle.digest("SHA-256", bytes);
-      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const inflateEntry = async (entry, bytes) => {
+      const raw = bytes.subarray(entry.dataStart, entry.dataEnd);
+      if (entry.method === 0) return raw;
+      if (entry.method !== 8) throw new Error(`unsupported compression method ${entry.method} for ${entry.name}`);
+      if (typeof DecompressionStream === "undefined") throw new Error("browser cannot decompress manifest entries (DecompressionStream unavailable)");
+      const ds = new DecompressionStream("deflate-raw");
+      const stream = new Blob([raw]).stream().pipeThrough(ds);
+      const ab = await new Response(stream).arrayBuffer();
+      const out = new Uint8Array(ab);
+      if (out.byteLength !== entry.uncompSize) {
+        // Not fatal; some zips have mismatched metadata, but be cautious.
+        log(`[page] warning: ${entry.name} unpacked size ${out.byteLength} != declared ${entry.uncompSize}`);
+      }
+      return out;
+    };
+    const readManifestInfo = async (entry, bytes) => {
+      try {
+        const out = await inflateEntry(entry, bytes);
+        if (out.byteLength > 2 * 1024 * 1024) return { name: entry.name, error: "manifest.json too large to parse" };
+        const text = new TextDecoder().decode(out);
+        const json = JSON.parse(text);
+        const header = json && typeof json === "object" ? json.header : null;
+        const modules = Array.isArray(json && json.modules) ? json.modules : [];
+        const deps = Array.isArray(json && json.dependencies) ? json.dependencies : [];
+        return {
+          name: entry.name,
+          formatVersion: json && json.format_version,
+          uuid: header && header.uuid,
+          version: header && header.version,
+          minEngineVersion: header && header.min_engine_version,
+          packName: header && header.name,
+          moduleTypes: modules.map((m) => m && m.type).filter(Boolean),
+          moduleUuids: modules.map((m) => m && m.uuid).filter(Boolean),
+          dependencies: deps.map((d) => ({ uuid: d && d.uuid, version: d && d.version, module_name: d && d.module_name })).filter((d) => d.uuid || d.module_name),
+        };
+      } catch (e) {
+        return { name: entry.name, error: String(e && e.message ? e.message : e) };
+      }
+    };
+    const summarizeManifests = (infos) => {
+      const lines = [];
+      for (const info of infos) {
+        if (info.error) { lines.push(`manifest ${info.name}: unreadable (${info.error})`); continue; }
+        const types = info.moduleTypes && info.moduleTypes.length ? info.moduleTypes.join(",") : "unknown type";
+        const ver = Array.isArray(info.version) ? info.version.join(".") : String(info.version || "?");
+        lines.push(`manifest ${info.name}: ${info.packName || "(unnamed)"} [${types}] uuid=${info.uuid || "?"} version=${ver}`);
+        if (info.dependencies && info.dependencies.length) {
+          lines.push(`  dependencies: ${info.dependencies.map((d) => d.uuid ? `${d.uuid}@${Array.isArray(d.version)?d.version.join("."):JSON.stringify(d.version||"?")}` : (d.module_name || "?")).join(", ")}`);
+        }
+      }
+      return lines;
     };
     const saveImportedArchive = async (name, bytes, meta) => {
       if (!("storage" in navigator) || !navigator.storage.getDirectory) return { saved: false, reason: "OPFS unavailable" };
@@ -1949,32 +2085,57 @@ var Module = (() => {
         const mw = await metaHandle.createWritable();
         await mw.write(JSON.stringify(manifest));
         await mw.close();
-        return { saved: true, key };
+        return { saved: true, key, sha256: manifest.sha256 };
       } catch (e) {
         return { saved: false, reason: String(e) };
       }
     };
+    const uniqueMemName = (name) => {
+      const safe = safeName(name);
+      const dot = safe.lastIndexOf(".");
+      const base = dot > 0 ? safe.slice(0, dot) : safe;
+      const ext = dot > 0 ? safe.slice(dot) : "";
+      return `${base}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+    };
     const send = (file) => {
       chain = chain.then(async () => {
         const name = safeName(file.name);
+        let memPath = null;
         try {
           if (!KINDS.test(name)) throw new Error("unsupported file type");
           log(`[page] importing ${name}, ${file.size} bytes`);
           const data = new Uint8Array(await file.arrayBuffer());
           const scan = scanZipBytes(data);
+          const manifestInfos = [];
+          for (const m of scan.manifests.slice(0, 16)) {
+            manifestInfos.push(await readManifestInfo(m, data));
+          }
+          scan.manifestInfos = manifestInfos;
+          const summary = summarizeManifests(manifestInfos);
+          summary.forEach((line) => log(`[page] ${line}`));
+          if (scan.nestedPacks.length) log(`[page] nested package entries: ${scan.nestedPacks.map((e) => e.name).join(", ")}`);
           const saved = await saveImportedArchive(name, data, scan);
-          if (saved.saved) log(`[page] saved import archive ${name} (${saved.key})`);
+          if (saved.saved) log(`[page] saved import archive ${name} (${saved.key}) sha256=${saved.sha256}`);
           else log(`[page] import archive not persisted (${name}): ${saved.reason}`);
           if (!Module || !Module.FS || typeof Module.ccall !== "function") throw new Error("game runtime is not ready");
           Module.FS.mkdirTree(DIR);
-          Module.FS.writeFile(`${DIR}/${name}`, data);
-          Module.ccall("cronus_open_document", null, ["string"], [`${DIR}/${name}`]);
+          memPath = `${DIR}/${uniqueMemName(name)}`;
+          Module.FS.writeFile(memPath, data);
+          // Engine result is opaque: ccall returns void and no success signal is exposed.
+          Module.ccall("cronus_open_document", null, ["string"], [memPath]);
           const manifestMsg = scan.manifests.length ? `, ${scan.manifests.length} manifest(s)` : ", no manifest.json found";
-          log(`[page] handed ${name} to the game${manifestMsg}`);
-          notice(`Import sent to game: ${name}${scan.manifests.length ? "" : " (no manifest.json detected; engine may reject it)"}`);
+          const nestedMsg = scan.nestedPacks.length ? `, ${scan.nestedPacks.length} nested package(s)` : "";
+          log(`[page] handed ${name} to engine cronus_open_document${manifestMsg}${nestedMsg} (engine acceptance/activation not confirmed)`);
+          const depWarn = manifestInfos.some((i) => (i.dependencies || []).length) ? " Dependencies were detected but not validated by JS; engine must resolve them." : "";
+          const noManifestWarn = scan.manifests.length ? "" : " (no manifest.json detected; engine may reject it)";
+          notice(`Import handed to game: ${name}.${depWarn}${noManifestWarn} Check in-game result.`);
         } catch (e) {
-          log(`[page] could not import ${name}: ${e}`);
+          log(`[page] could not import ${name}: ${e && e.stack ? e.stack : e}`);
           notice(`Could not import ${name}: ${e && e.message ? e.message : e}`);
+        } finally {
+          if (memPath && Module && Module.FS) {
+            try { Module.FS.unlink(memPath); } catch {}
+          }
         }
       });
     };
@@ -2026,12 +2187,15 @@ var Module = (() => {
       const dir = await root.getDirectoryHandle("cronus-imports");
       const meta = JSON.parse(await (await (await dir.getFileHandle(`${key}.json`)).getFile()).text());
       const file = await (await dir.getFileHandle(meta.key || key)).getFile();
+      if (meta.sha256 && crypto && crypto.subtle) {
+        const data = new Uint8Array(await file.arrayBuffer());
+        const actual = await sha256Hex(data);
+        if (actual && actual !== meta.sha256) throw new Error(`Saved import SHA-256 mismatch for ${meta.name || key}`);
+      }
       send(file);
     };
     return Object.assign(() => { ready = true; waiting.splice(0).forEach(send); }, { pick, listSaved, reimportSaved });
   })();
-  const importOpen = document.getElementById("import-open");
-  if (importOpen) importOpen.onclick = () => imports.pick();
   const sound = (() => {
     const WORKLET = `registerProcessor("cronus-ring", class extends AudioWorkletProcessor {
       constructor(o) {
