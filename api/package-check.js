@@ -1,5 +1,5 @@
 export default async function handler(req, res) {
-  const origin = `https://${req.headers.host}`;
+  const origin = "https://tempeaglerrock.vercel.app";
   const checks = {};
   for (const path of ["/cronus.pak", "/cronus-extra.pak"]) {
     try {
