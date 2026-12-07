@@ -856,35 +856,89 @@ function cronusTable(index, ids, entries) {
 
 function cronusCompiler() {
   let compiled = 0;
+  const mem = new Map(); // key -> Promise<WebAssembly.Module|null>
+  let dbPromise = null;
+  let dbDisabled = false;
+  const openDb = () => {
+    if (dbDisabled || typeof indexedDB === 'undefined') return Promise.resolve(null);
+    if (!dbPromise) dbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open('cronus-wasm-cache', 1);
+        req.onupgradeneeded = () => { const db = req.result; if (!db.objectStoreNames.contains('modules')) db.createObjectStore('modules'); };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => { dbDisabled = true; resolve(null); };
+        req.onblocked = () => { dbDisabled = true; resolve(null); };
+      } catch { dbDisabled = true; resolve(null); }
+    });
+    return dbPromise;
+  };
+  const idbGet = async (key) => {
+    const db = await openDb();
+    if (!db) return null;
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('modules', 'readonly');
+        const req = tx.objectStore('modules').get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch { resolve(null); }
+    });
+  };
+  const idbPut = (key, value) => {
+    openDb().then((db) => {
+      if (!db) return;
+      try {
+        const tx = db.transaction('modules', 'readwrite');
+        tx.objectStore('modules').put(value, key);
+      } catch {}
+    }).catch(() => {});
+  };
   self.onmessage = async (e) => {
+    const msg = e.data;
+    const urls = Array.isArray(msg) ? msg : (msg && msg.urls) || [];
+    const version = (msg && msg.version) || '0';
+    const cacheEnabled = !!(msg && msg.cache);
     const pending = [];
     const settle = async () => {
-      const [url, job] = pending.shift();
+      const item = pending.shift();
       let module = null;
+      let cache = 'miss';
       try {
-        module = await job;
+        const r = await item.job;
+        module = r.module;
+        cache = r.cache;
       } catch (err) {
-        console.error(`[single] compiling ${url}: ${err}`);
+        console.error(`[single] compiling ${item.url}: ${err}`);
       }
-      self.postMessage({ url, module });
-      module = null;
+      self.postMessage({ url: item.url, module, cache });
+      if (module && cacheEnabled && cache === 'compiled' && item.key) idbPut(item.key, { module, version, url: item.url, savedAt: Date.now() });
       if (!(++compiled % 4)) {
         const held = [];
-        try {
-          for (let i = 0; i < 4; i++) held.push(new ArrayBuffer(256 << 20));
-        } catch {}
-        for (const b of held) b.transfer(0);
+        try { for (let i = 0; i < 4; i++) held.push(new ArrayBuffer(256 << 20)); } catch {}
+        for (const b of held) { try { b.transfer(0); } catch {} }
       }
     };
-    for (const url of e.data) {
-      try {
-        const bytes = self.cronusReadSync(url);
-        const job = WebAssembly.compile(bytes);
-        bytes.buffer.transfer(0);
-        pending.push([url, job]);
-      } catch (err) {
-        pending.push([url, Promise.reject(err)]);
+    for (const url of urls) {
+      const key = version + '\0' + url;
+      let job;
+      if (mem.has(key)) {
+        job = mem.get(key).then((module) => ({ module, cache: module ? 'mem' : 'miss' }));
+      } else {
+        job = (async () => {
+          if (cacheEnabled) {
+            try {
+              const hit = await idbGet(key);
+              if (hit && hit.version === version && hit.module) return { module: hit.module, cache: 'idb' };
+            } catch {}
+          }
+          const bytes = self.cronusReadSync(url);
+          const module = await WebAssembly.compile(bytes);
+          try { bytes.buffer.transfer(0); } catch {}
+          return { module, cache: 'compiled' };
+        })();
+        mem.set(key, job.then(r => r.module).catch(() => null));
       }
+      pending.push({ url, job, key });
       if (pending.length >= 3) await settle();
     }
     while (pending.length) await settle();
@@ -899,6 +953,22 @@ window.cronusProgram = (async () => {
     const el = document.getElementById("loading-text");
     if (el && what === "stage") el.textContent = args[0];
   };
+  const bootMetrics = {
+    t0: performance.now(),
+    marks: {},
+    counts: { wasmCompiled: 0, wasmCacheHit: 0, wasmCacheMiss: 0 },
+    cache: {},
+    notes: {}
+  };
+  const markBoot = (name, value = performance.now()) => { if (!(name in bootMetrics.marks)) bootMetrics.marks[name] = value; return value; };
+  self.__cronusBootMetrics = bootMetrics;
+  const bootMs = (name) => bootMetrics.marks[name] ? Math.round(bootMetrics.marks[name] - bootMetrics.t0) : null;
+  markBoot('script_start');
+  bootMetrics.notes.crossOriginIsolated = !!self.crossOriginIsolated;
+  bootMetrics.notes.swControlled = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+  if (navigator.storage && navigator.storage.estimate) {
+    navigator.storage.estimate().then((e) => { bootMetrics.notes.storageUsage = e.usage; bootMetrics.notes.storageQuota = e.quota; }).catch(() => {});
+  }
   const say = (text) => {
     console.log(`[single] ${text}`);
     ui("lines", [`[single] ${text}`]);
@@ -932,12 +1002,15 @@ window.cronusProgram = (async () => {
     return entries;
   };
   const packageUrl = async (url, layout) => {
-    if (/^blob:/i.test(url) || typeof caches === "undefined" || q.get("pakcache") === "0") return url;
+    if (/^blob:/i.test(url) || typeof caches === "undefined" || q.get("pakcache") === "0") { bootMetrics.cache.main = 'bypass'; return url; }
     const key = `${url.replace(/[?#].*$/s, "")}?cronus=${layout.version}`;
+    markBoot('package_lookup_start');
     const cache = await caches.open("cronus-package");
     let hit = await cache.match(key);
+    markBoot('package_lookup_end');
     const mb = Math.round(layout.size / 1e6);
     if (!hit) {
+      bootMetrics.cache.main = 'miss';
       ui("stage", "Downloading the game", "Downloaded the game");
       const t = performance.now(), res = await fetch(url);
       if (!res.ok) throw new Error(`${url} answered HTTP ${res.status}`);
@@ -964,15 +1037,20 @@ window.cronusProgram = (async () => {
       hit = await cache.match(key);
       say(`downloaded the game package (${mb} MB) in ${Math.round(performance.now() - t)} ms`);
     } else {
+      bootMetrics.cache.main = 'hit';
       ui("stage", "Opening the stored copy of the game", "Opened the stored copy of the game");
       ui("detail", `${mb} MB`);
     }
+    markBoot('package_blob_start');
     const blob = hit && await hit.blob();
+    markBoot('package_blob_end');
     if (!blob || blob.size !== layout.size) {
       await cache.delete(key);
       throw new Error("the stored game package is damaged, reload to fetch it again");
     }
-    return URL.createObjectURL(blob);
+    const out = URL.createObjectURL(blob);
+    markBoot('package_ready');
+    return out;
   };
   const checkExtra = async (url, version) => {
     for (let i = 0; ; i++) {
@@ -1179,22 +1257,35 @@ window.cronusProgram = (async () => {
       compiling = new Worker(compiler, { name: "cronus-compiler" });
       if (held) compiling.postMessage(held);
       compiling.onmessage = (e) => {
-        const done = waiting.get(e.data.url);
-        waiting.delete(e.data.url);
-        if (done) done(e.data.url, e.data.module);
+        const data = e.data || {};
+        if (!bootMetrics.marks.wasm_compile_first_result) markBoot('wasm_compile_first_result');
+        if (data.cache === 'idb') bootMetrics.counts.wasmCacheHit++;
+        else if (data.cache === 'compiled') bootMetrics.counts.wasmCacheMiss++;
+        else if (data.cache === 'mem') bootMetrics.counts.wasmMemHit = (bootMetrics.counts.wasmMemHit || 0) + 1;
+        if (data.module) bootMetrics.counts.wasmCompiled++;
+        const done = waiting.get(data.url);
+        waiting.delete(data.url);
+        if (done) done(data.url, data.module);
         if (!waiting.size) idle = setTimeout(() => {
+          markBoot('wasm_compile_idle');
+          try { console.log('[boot-metrics]', JSON.stringify({marks: bootMetrics.marks, counts: bootMetrics.counts, cache: bootMetrics.cache, notes: bootMetrics.notes})); } catch {}
           compiling.terminate();
           compiling = null;
         }, 20000);
       };
     }
     for (const url of urls) waiting.set(url, each);
-    compiling.postMessage(urls);
+    if (!bootMetrics.marks.wasm_compile_start) markBoot('wasm_compile_start');
+    compiling.postMessage({ urls, version: String((typeof cronusHash !== 'undefined' && cronusHash) || (typeof self.cronusBuildVersion !== 'undefined' && self.cronusBuildVersion) || '0'), cache: q.get('wasmcache') !== '0' });
   };
   const from = 'scriptDirectory = new URL(".", _scriptName).href;';
   const glue = await (await fetch(`${program}.js`)).text();
   if (!glue.includes(from)) throw new Error(`${program}.js no longer sets scriptDirectory the way single.js expects`);
+  markBoot('index_ready');
+  bootMetrics.counts.packedEntries = packed;
+  bootMetrics.marks.index_build_ms = Math.round(performance.now() - t0);
   say(`unpacked ${packed} files in ${Math.round(performance.now() - t0)} ms`);
+  try { console.log('[boot-metrics]', JSON.stringify({marks: bootMetrics.marks, counts: bootMetrics.counts, cache: bootMetrics.cache, notes: bootMetrics.notes})); } catch {}
   return URL.createObjectURL(new Blob([`${cronusHash}\n(${cronusFiles})(${JSON.stringify(workers)});\n`,
     glue.replace(from, 'scriptDirectory = self.cronusBase || new URL(".", _scriptName).href;')],
   { type: "text/javascript" }));
@@ -1506,6 +1597,7 @@ var Module = (() => {
         if (t.startsWith("[cold] ") && t.includes(" loaded module ")) modules++;
         if (!menu && MENU.test(t)) {
           menu = performance.now();
+          try { if (self.__cronusBootMetrics) { self.__cronusBootMetrics.marks.menu_ready = menu; self.__cronusBootMetrics.counts.wasmModulesSeen = modules; } } catch {}
           if (pictured) menuStarted();
         }
         for (let i = Math.max(boot, 0); boot >= 0 && i < BOOT.length; i++) {
