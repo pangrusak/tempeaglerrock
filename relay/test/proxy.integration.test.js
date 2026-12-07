@@ -49,29 +49,28 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   });
 
   await once(client, 'open');
-  const firstUpstreamText = once(client, 'message');
-  const firstUpstreamBinary = once(client, 'message');
+  const clientMessages = client[Symbol.asyncIterator]();
   client.send(JSON.stringify({
     url: 'wss://allowed.example/socket?session=test',
     headers: {Authorization: 'Bearer test'}
   }));
 
-  const [textFrame, binaryFrame] = await Promise.all([firstUpstreamText, firstUpstreamBinary]);
+  const textFrame = (await clientMessages.next()).value;
+  const binaryFrame = (await clientMessages.next()).value;
   assert.equal(textFrame[0].toString(), 'upstream-text');
   assert.equal(textFrame[1], false);
   assert.deepEqual(textFrame[0], Buffer.from('upstream-text'));
   assert.deepEqual(binaryFrame[0], Buffer.from([0, 1, 255]));
   assert.equal(binaryFrame[1], true);
 
-  const clientText = once(upstreamSocket, 'message');
+  const upstreamMessages = upstreamSocket[Symbol.asyncIterator]();
   client.send('client-text');
-  const [receivedText, receivedTextIsBinary] = await clientText;
+  const [receivedText, receivedTextIsBinary] = (await upstreamMessages.next()).value;
   assert.equal(receivedText.toString(), 'client-text');
   assert.equal(receivedTextIsBinary, false);
 
-  const clientBinary = once(upstreamSocket, 'message');
   client.send(Buffer.from([9, 8, 7]), {binary: true});
-  const [receivedBinary, receivedBinaryIsBinary] = await clientBinary;
+  const [receivedBinary, receivedBinaryIsBinary] = (await upstreamMessages.next()).value;
   assert.deepEqual(receivedBinary, Buffer.from([9, 8, 7]));
   assert.equal(receivedBinaryIsBinary, true);
 
