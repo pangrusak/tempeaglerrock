@@ -2481,15 +2481,35 @@ var Module = (() => {
       const nestedPacks = entries.filter((e) => /\.(mcpack|mcworld|mctemplate)$/i.test(e.name));
       return { entries, names: entries.map((e) => e.name), manifests, nestedPacks };
     };
-    const inflateEntry = async (entry, bytes) => {
+    const inflateEntry = async (entry, bytes, maxOutput = MAX_ENTRY) => {
       const raw = bytes.subarray(entry.dataStart, entry.dataEnd);
-      if (entry.method === 0) return raw;
+      if (entry.method === 0) {
+        if (raw.byteLength > maxOutput) throw new Error(`unpacked entry exceeds the ${maxOutput}-byte inspection limit: ${entry.name}`);
+        return raw;
+      }
       if (entry.method !== 8) throw new Error(`unsupported compression method ${entry.method} for ${entry.name}`);
       if (typeof DecompressionStream === "undefined") throw new Error("browser cannot decompress manifest entries (DecompressionStream unavailable)");
       const ds = new DecompressionStream("deflate-raw");
-      const stream = new Blob([raw]).stream().pipeThrough(ds);
-      const ab = await new Response(stream).arrayBuffer();
-      const out = new Uint8Array(ab);
+      const reader = new Blob([raw]).stream().pipeThrough(ds).getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        while (true) {
+          const part = await reader.read();
+          if (part.done) break;
+          total += part.value.byteLength;
+          if (total > maxOutput) {
+            await reader.cancel();
+            throw new Error(`unpacked entry exceeds the ${maxOutput}-byte inspection limit: ${entry.name}`);
+          }
+          chunks.push(part.value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength; }
       if (out.byteLength !== entry.uncompSize) {
         // Not fatal; some zips have mismatched metadata, but be cautious.
         log(`[page] warning: ${entry.name} unpacked size ${out.byteLength} != declared ${entry.uncompSize}`);
@@ -2498,8 +2518,7 @@ var Module = (() => {
     };
     const readManifestInfo = async (entry, bytes) => {
       try {
-        const out = await inflateEntry(entry, bytes);
-        if (out.byteLength > 2 * 1024 * 1024) return { name: entry.name, error: "manifest.json too large to parse" };
+        const out = await inflateEntry(entry, bytes, 2 * 1024 * 1024);
         const text = new TextDecoder().decode(out);
         const json = JSON.parse(text);
         const header = json && typeof json === "object" ? json.header : null;
