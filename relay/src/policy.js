@@ -37,7 +37,7 @@ export async function validateDestination(raw, lookup = dns.lookup, allowedHosts
   let url;
   try { url = new URL(raw); } catch { throw new Error('invalid destination'); }
   if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.hash) {
-    throw new Error('destination must be ws/wss with no credentials or path');
+    throw new Error('destination must be ws/wss with no credentials or fragment');
   }
   const hostname = normalizeHost(url.hostname);
   if (!allowedHosts.some((host) => normalizeHost(host) === hostname)) throw new Error('destination host not allowlisted');
