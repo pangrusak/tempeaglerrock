@@ -2403,6 +2403,7 @@ var Module = (() => {
         }
         entriesOnDisk = readU64(view, zip64Off + 24);
         count = readU64(view, zip64Off + 32);
+        if (entriesOnDisk !== count) throw new Error("archive has inconsistent ZIP64 entry counts");
         cdSize = readU64(view, zip64Off + 40);
         cdOff = readU64(view, zip64Off + 48);
         directoryLimit = zip64Off;
