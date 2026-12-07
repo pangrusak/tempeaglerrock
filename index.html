@@ -2369,7 +2369,38 @@ var Module = (() => {
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       let eocd = -1;
       for (let i = size - 22; i >= Math.max(0, size - 65557); i--) {
-        if (readU32(view, i) === 0x06054b50) { eocd = i; break; }
+        if (readU32(view, i) !== 0x06054b50) continue;
+        const candidateComment = readU16(view, i + 20);
+        if (i + 22 + candidateComment !== size) continue;
+        // A ZIP comment may itself contain the EOCD signature. Require the
+        // candidate's central directory to end exactly at its EOCD (or ZIP64
+        // EOCD) before accepting it, rather than trusting the last signature.
+        if (readU16(view, i + 4) !== 0 || readU16(view, i + 6) !== 0) continue;
+        let candidateDiskCount = readU16(view, i + 8);
+        let candidateCount = readU16(view, i + 10);
+        let candidateCdSize = readU32(view, i + 12);
+        let candidateCdOff = readU32(view, i + 16);
+        let candidateBoundary = i;
+        const candidateZip64 = candidateDiskCount === 0xFFFF || candidateCount === 0xFFFF ||
+          candidateCdSize === 0xFFFFFFFF || candidateCdOff === 0xFFFFFFFF;
+        if (candidateZip64) {
+          const locator = i - 20;
+          if (locator < 0 || readU32(view, locator) !== 0x07064b50 || readU32(view, locator + 4) !== 0) continue;
+          let zip64Off;
+          try { zip64Off = readU64(view, locator + 8); } catch { continue; }
+          if (zip64Off + 56 > locator || readU32(view, zip64Off) !== 0x06064b50) continue;
+          let recordSize;
+          try { recordSize = readU64(view, zip64Off + 4); } catch { continue; }
+          if (recordSize < 44 || zip64Off + 12 + recordSize !== locator) continue;
+          candidateDiskCount = readU64(view, zip64Off + 24);
+          candidateCount = readU64(view, zip64Off + 32);
+          candidateCdSize = readU64(view, zip64Off + 40);
+          candidateCdOff = readU64(view, zip64Off + 48);
+          candidateBoundary = zip64Off;
+        }
+        if (candidateDiskCount !== candidateCount || candidateCdOff + candidateCdSize !== candidateBoundary) continue;
+        eocd = i;
+        break;
       }
       if (eocd < 0) throw new Error("archive is missing its ZIP directory (corrupted or not a ZIP)");
       if (readU16(view, eocd + 4) !== 0 || readU16(view, eocd + 6) !== 0) {
@@ -2382,7 +2413,7 @@ var Module = (() => {
       let cdSize = readU32(view, eocd + 12);
       let cdOff = readU32(view, eocd + 16);
       // ZIP64: central dir values may be 0xFFFF/0xFFFFFFFF with a ZIP64 EOCD locator/record.
-      const needsZip64 = count === 0xFFFF || cdSize === 0xFFFFFFFF || cdOff === 0xFFFFFFFF;
+      const needsZip64 = entriesOnDisk === 0xFFFF || count === 0xFFFF || cdSize === 0xFFFFFFFF || cdOff === 0xFFFFFFFF;
       let directoryLimit = eocd;
       if (needsZip64) {
         // Locate ZIP64 EOCD locator (signature 0x07064b50) just before EOCD.
