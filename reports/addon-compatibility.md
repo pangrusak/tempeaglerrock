@@ -272,3 +272,21 @@ Commit: `6c97e2d7e9731ef9f06b829c70e304059b97b3e8`.
 
 This only bounds JS-side manifest inspection. It does not constrain the
 engine's own archive extraction path, which remains compiled and engine-owned.
+
+
+## Post-hardening scanner smoke tests (2026-12-07)
+
+Executed the current `scanZipBytes` function extracted from `index.html` in a
+JavaScript V8 isolate against synthetic ZIP byte fixtures:
+
+| Fixture | Result |
+|---|---|
+| Valid one-entry ZIP | Accepted |
+| `../evil.txt` path traversal | Rejected |
+| Truncated declared central directory | Rejected |
+| EOCD comment-length mismatch | Rejected |
+| Multi-disk archive | Rejected as unsupported |
+
+All five expected outcomes matched. This is a focused scanner smoke test, not
+a comprehensive ZIP conformance suite, browser integration test, decompression
+test, or in-game addon test. No Chromebook behavior is claimed.
