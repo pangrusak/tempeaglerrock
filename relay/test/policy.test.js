@@ -25,10 +25,10 @@ test('requires an exact host allowlist entry', async () => {
   await assert.rejects(validateDestination('wss://example.com.evil.test', publicLookup, allowed));
 });
 
-test('rejects non-websocket, credentialed, path-bearing, and private destinations', async () => {
+test('rejects non-websocket, credentialed, and private destinations while preserving URL paths', async () => {
   await assert.rejects(validateDestination('https://example.com', publicLookup, allowed));
   await assert.rejects(validateDestination('wss://u:p@example.com', publicLookup, allowed));
-  await assert.rejects(validateDestination('wss://example.com/path', publicLookup, allowed));
+  const withPath = await validateDestination('wss://example.com/socket?token=abc', publicLookup, allowed);\n  assert.equal(withPath.url.pathname, '/socket');\n  assert.equal(withPath.url.search, '?token=abc');
   await assert.rejects(validateDestination('ws://127.0.0.1', publicLookup, ['127.0.0.1']));
   await assert.rejects(validateDestination('wss://example.com', async () => [{address: '10.0.0.1', family: 4}], allowed));
   await assert.rejects(validateDestination('wss://example.com', async () => [{address: '8.8.8.8', family: 4}, {address: '192.168.1.1', family: 4}], allowed));
