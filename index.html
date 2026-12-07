@@ -41,6 +41,9 @@ pre.shown { display: block; }
 #storage-open { position: fixed; left: 6px; bottom: 6px; padding: 4px 9px; font: 12px system-ui, sans-serif; color: #ddd;
   background: rgba(30, 30, 30, 0.85); border: 1px solid #666; cursor: pointer; opacity: 0.55; }
 #storage-open:hover, #storage-open:focus { opacity: 1; }
+#import-open { position: fixed; left: 120px; bottom: 6px; padding: 4px 9px; font: 12px system-ui, sans-serif; color: #ddd;
+  background: rgba(30, 30, 30, 0.85); border: 1px solid #666; cursor: pointer; opacity: 0.55; }
+#import-open:hover, #import-open:focus { opacity: 1; }
 #storage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
   background: rgba(0, 0, 0, 0.6); font: 16px system-ui, sans-serif; color: #eee; }
 #storage[hidden] { display: none; }
@@ -127,14 +130,18 @@ playing.</p></div></div>
 <button id="fps-done">Done</button></div></div>
 <button id="fps-open">Frame rate</button>
 <button id="storage-open" title="Offline storage status">Offline storage</button>
+<button id="import-open" title="Import a .mcaddon, .mcpack, .mcworld, or .mctemplate file">Import addon</button>
+<input id="import-file" type="file" accept=".mcaddon,.mcpack,.mcworld,.mctemplate" multiple hidden>
 <div id="storage" hidden=""><div class="box">
   <h2>Offline storage</h2>
   <p id="storage-state">Checking...</p>
   <p id="storage-usage"></p>
   <p id="storage-packages"></p>
+  <p id="storage-imports" class="muted"></p>
   <p class="muted">If Chrome has not granted persistent storage, it can remove the offline copy when the device runs low
   on space. Asking Chrome to keep it must be done from this button; the page never asks automatically.</p>
   <button id="storage-persist">Ask Chrome to keep it</button>
+  <button id="storage-reimport" class="plain">Re-send saved imports</button>
   <button id="storage-check" class="plain">Check again</button>
   <button id="storage-close" class="plain">Close</button>
 </div></div>
@@ -145,7 +152,7 @@ playing.</p></div></div>
 (() => {
   const el = (id) => document.getElementById(id);
   const box = el("storage"), state = el("storage-state"), usage = el("storage-usage"), packages = el("storage-packages"),
-    persist = el("storage-persist");
+    persist = el("storage-persist"), importsInfo = el("storage-imports"), reimport = el("storage-reimport");
   const size = (n) => {
     if (!Number.isFinite(n) || n < 0) return "unknown";
     const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -184,6 +191,20 @@ playing.</p></div></div>
     }
     return lines;
   };
+  const listSavedImports = async () => {
+    if (!("storage" in navigator) || !navigator.storage.getDirectory) return [];
+    try {
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle("cronus-imports");
+      const out = [];
+      for await (const [name, handle] of dir.entries()) {
+        if (!name.endsWith(".json") || handle.kind !== "file") continue;
+        try { out.push(JSON.parse(await (await handle.getFile()).text())); } catch {}
+      }
+      out.sort((a, b) => String(b.importedAt || "").localeCompare(String(a.importedAt || "")));
+      return out;
+    } catch { return []; }
+  };
   let busy = false;
   const refresh = async () => {
     if (busy) return;
@@ -191,6 +212,7 @@ playing.</p></div></div>
     state.textContent = "Checking...";
     usage.textContent = "";
     packages.textContent = "";
+    if (importsInfo) importsInfo.textContent = "";
     try {
       if (!navigator.storage || !navigator.storage.persisted || !navigator.storage.estimate) {
         state.textContent = "This browser does not report storage status.";
@@ -205,6 +227,10 @@ playing.</p></div></div>
       }
       packages.textContent = (await describe()).join("\n");
       packages.style.whiteSpace = "pre-line";
+      const saved = await listSavedImports();
+      if (importsInfo) importsInfo.textContent = saved.length
+        ? `Saved addon imports: ${saved.length} (${saved.slice(0, 3).map((s) => s.name || s.originalName || s.key).join(", ")}${saved.length > 3 ? ", ..." : ""}). Re-sending is manual and requires the game runtime.`
+        : "Saved addon imports: none.";
     } catch (e) {
       state.textContent = `Could not read storage status: ${e}`;
     } finally {
@@ -214,6 +240,40 @@ playing.</p></div></div>
   el("storage-open").onclick = () => { box.hidden = false; refresh(); };
   el("storage-close").onclick = () => { box.hidden = true; };
   el("storage-check").onclick = () => refresh();
+  if (reimport) reimport.onclick = async () => {
+    reimport.disabled = true;
+    try {
+      const saved = await listSavedImports();
+      if (!saved.length) { state.textContent = "No saved addon imports found."; return; }
+      if (!window.Module || !window.Module.FS || typeof window.Module.ccall !== "function") {
+        state.textContent = "The game runtime is not ready. Start the game, then re-send saved imports.";
+        return;
+      }
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle("cronus-imports");
+      let ok = 0;
+      for (const meta of saved.slice().reverse()) {
+        try {
+          const file = await (await dir.getFileHandle(meta.key)).getFile();
+          const data = new Uint8Array(await file.arrayBuffer());
+          const name = (meta.name || meta.originalName || "import.mcpack").replace(/[^\w.\-()+# ]+/g, "_");
+          Module.FS.mkdirTree("/tmp/cronus-import");
+          Module.FS.writeFile(`/tmp/cronus-import/${name}`, data);
+          Module.ccall("cronus_open_document", null, ["string"], [`/tmp/cronus-import/${name}`]);
+          ok++;
+        } catch (e) {
+          console.warn("[offline] could not re-send import", meta && meta.key, e);
+        }
+      }
+      state.textContent = ok ? `Re-sent ${ok} saved addon import(s) to the game. Engine-side activation/duplicates depend on Cronus behavior.` :
+        "No saved addon imports could be re-sent. Check the console for details.";
+    } catch (e) {
+      state.textContent = `Could not re-send saved imports: ${e}`;
+    } finally {
+      reimport.disabled = false;
+      await refresh();
+    }
+  };
   persist.onclick = async () => {
     if (!navigator.storage || !navigator.storage.persist) return refresh();
     persist.disabled = true;
@@ -1829,19 +1889,101 @@ var Module = (() => {
     const KINDS = /\.(mcaddon|mcpack|mcworld|mctemplate)$/i, DIR = "/tmp/cronus-import";
     const hint = document.getElementById("drop");
     let ready = false, waiting = [], hideTimer = 0, chain = Promise.resolve();
+    const safeName = (name) => {
+      const base = String(name || "import").split(/[\\/]/).pop() || "import";
+      const clean = base.replace(/[^\w.\-()+# ]+/g, "_").replace(/^\.+$/, "_");
+      return clean.slice(0, 180) || "import";
+    };
+    const readU16 = (v, o) => v.getUint16(o, true);
+    const readU32 = (v, o) => v.getUint32(o, true);
+    const scanZipBytes = (bytes) => {
+      const size = bytes.byteLength;
+      if (size < 22) throw new Error("file is too small to be a valid archive");
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      let eocd = -1;
+      for (let i = size - 22; i >= Math.max(0, size - 65557); i--) {
+        if (readU32(view, i) === 0x06054b50) { eocd = i; break; }
+      }
+      if (eocd < 0) throw new Error("archive is missing its ZIP directory (corrupted or not a ZIP)");
+      const count = readU16(view, eocd + 10);
+      const cdSize = readU32(view, eocd + 12);
+      const cdOff = readU32(view, eocd + 16);
+      if (cdOff + cdSize > size) throw new Error("archive directory points outside the file");
+      const names = [];
+      let at = cdOff;
+      for (let i = 0; i < count; i++) {
+        if (at + 46 > size || readU32(view, at) !== 0x02014b50) throw new Error("archive directory is damaged");
+        const nameLen = readU16(view, at + 28), extraLen = readU16(view, at + 30), commentLen = readU16(view, at + 32);
+        const nameStart = at + 46;
+        const nameEnd = nameStart + nameLen;
+        if (nameEnd > size) throw new Error("archive directory is damaged");
+        const name = new TextDecoder().decode(bytes.subarray(nameStart, nameEnd)).replace(/\\/g, "/");
+        if (name.startsWith("/") || /^[A-Za-z]:/.test(name) || name.split("/").includes("..")) {
+          throw new Error(`archive contains an unsafe path: ${name}`);
+        }
+        names.push(name);
+        at = nameEnd + extraLen + commentLen;
+      }
+      const manifests = names.filter((n) => /(^|\/)manifest\.json$/i.test(n));
+      return { names, manifests };
+    };
+    const sha256Hex = async (bytes) => {
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    };
+    const saveImportedArchive = async (name, bytes, meta) => {
+      if (!("storage" in navigator) || !navigator.storage.getDirectory) return { saved: false, reason: "OPFS unavailable" };
+      try {
+        const root = await navigator.storage.getDirectory();
+        const dir = await root.getDirectoryHandle("cronus-imports", { create: true });
+        const safe = safeName(name);
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        const key = `${stamp}-${safe}`;
+        const fileHandle = await dir.getFileHandle(key, { create: true });
+        const w = await fileHandle.createWritable();
+        await w.write(bytes);
+        await w.close();
+        const manifest = { key, name: safe, originalName: String(name || ""), size: bytes.byteLength, sha256: await sha256Hex(bytes),
+          importedAt: new Date().toISOString(), scan: meta || null };
+        const metaHandle = await dir.getFileHandle(`${key}.json`, { create: true });
+        const mw = await metaHandle.createWritable();
+        await mw.write(JSON.stringify(manifest));
+        await mw.close();
+        return { saved: true, key };
+      } catch (e) {
+        return { saved: false, reason: String(e) };
+      }
+    };
     const send = (file) => {
       chain = chain.then(async () => {
+        const name = safeName(file.name);
         try {
+          if (!KINDS.test(name)) throw new Error("unsupported file type");
+          log(`[page] importing ${name}, ${file.size} bytes`);
           const data = new Uint8Array(await file.arrayBuffer());
+          const scan = scanZipBytes(data);
+          const saved = await saveImportedArchive(name, data, scan);
+          if (saved.saved) log(`[page] saved import archive ${name} (${saved.key})`);
+          else log(`[page] import archive not persisted (${name}): ${saved.reason}`);
+          if (!Module || !Module.FS || typeof Module.ccall !== "function") throw new Error("game runtime is not ready");
           Module.FS.mkdirTree(DIR);
-          Module.FS.writeFile(`${DIR}/${file.name}`, data);
-          Module.ccall("cronus_open_document", null, ["string"], [`${DIR}/${file.name}`]);
-          log(`[page] importing ${file.name}, ${file.size} bytes`);
+          Module.FS.writeFile(`${DIR}/${name}`, data);
+          Module.ccall("cronus_open_document", null, ["string"], [`${DIR}/${name}`]);
+          const manifestMsg = scan.manifests.length ? `, ${scan.manifests.length} manifest(s)` : ", no manifest.json found";
+          log(`[page] handed ${name} to the game${manifestMsg}`);
+          notice(`Import sent to game: ${name}${scan.manifests.length ? "" : " (no manifest.json detected; engine may reject it)"}`);
         } catch (e) {
-          log(`[page] could not import ${file.name}: ${e}`);
-          notice(`Could not import ${file.name}`);
+          log(`[page] could not import ${name}: ${e}`);
+          notice(`Could not import ${name}: ${e && e.message ? e.message : e}`);
         }
       });
+    };
+    const queueFiles = (files) => {
+      const dropped = [...files], wanted = dropped.filter((f) => KINDS.test(f.name));
+      if (wanted.length < dropped.length) notice("Only .mcaddon, .mcpack, .mcworld and .mctemplate files can be imported");
+      if (!wanted.length) return;
+      if (ready) wanted.forEach(send);
+      else { waiting.push(...wanted); notice(`Queued ${wanted.length} import(s); they will be sent when the game is ready.`); }
     };
     const carriesFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
     window.addEventListener("dragover", (e) => {
@@ -1856,16 +1998,40 @@ var Module = (() => {
       if (!carriesFiles(e)) return;
       e.preventDefault();
       hint.hidden = true;
-      const dropped = [...e.dataTransfer.files], wanted = dropped.filter((f) => KINDS.test(f.name));
-      if (wanted.length < dropped.length) notice("Only .mcaddon, .mcpack, .mcworld and .mctemplate files can be imported");
-      if (ready) wanted.forEach(send);
-      else waiting.push(...wanted);
+      queueFiles(e.dataTransfer.files);
     });
-    return () => {
-      ready = true;
-      waiting.splice(0).forEach(send);
+    const pick = () => {
+      const input = document.getElementById("import-file");
+      if (input) input.click();
     };
+    const input = document.getElementById("import-file");
+    if (input) input.addEventListener("change", () => { if (input.files && input.files.length) { queueFiles(input.files); input.value = ""; } });
+    const listSaved = async () => {
+      if (!("storage" in navigator) || !navigator.storage.getDirectory) return [];
+      try {
+        const root = await navigator.storage.getDirectory();
+        const dir = await root.getDirectoryHandle("cronus-imports");
+        const out = [];
+        for await (const [name, handle] of dir.entries()) {
+          if (!name.endsWith(".json") || handle.kind !== "file") continue;
+          try { out.push(JSON.parse(await (await handle.getFile()).text())); } catch {}
+        }
+        out.sort((a, b) => String(b.importedAt || "").localeCompare(String(a.importedAt || "")));
+        return out;
+      } catch { return []; }
+    };
+    const reimportSaved = async (key) => {
+      if (!ready) { notice("The game is not ready yet."); return; }
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle("cronus-imports");
+      const meta = JSON.parse(await (await (await dir.getFileHandle(`${key}.json`)).getFile()).text());
+      const file = await (await dir.getFileHandle(meta.key || key)).getFile();
+      send(file);
+    };
+    return Object.assign(() => { ready = true; waiting.splice(0).forEach(send); }, { pick, listSaved, reimportSaved });
   })();
+  const importOpen = document.getElementById("import-open");
+  if (importOpen) importOpen.onclick = () => imports.pick();
   const sound = (() => {
     const WORKLET = `registerProcessor("cronus-ring", class extends AudioWorkletProcessor {
       constructor(o) {
