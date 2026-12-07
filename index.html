@@ -284,14 +284,8 @@ playing.</p></div></div>
       const root = await navigator.storage.getDirectory();
       const dir = await root.getDirectoryHandle("cronus-imports");
       let ok = 0, bad = 0;
-      // Clear stale temp files once, then keep each handed-off file (engine may queue async).
-      try {
-        Module.FS.mkdirTree("/tmp/cronus-import");
-        for (const entry of Module.FS.readdir("/tmp/cronus-import")) {
-          if (entry === "." || entry === "..") continue;
-          try { Module.FS.unlink(`/tmp/cronus-import/${entry}`); } catch {}
-        }
-      } catch {}
+      // Do not clear this directory here: another import may still be queued in the
+      // engine. MEMFS is recreated on page reload, which naturally clears old handoffs.
       for (const meta of saved.slice().reverse()) {
         let memPath = null;
         try {
@@ -2558,15 +2552,10 @@ var Module = (() => {
           else log(`[page] import archive not persisted (${name}): ${saved.reason}`);
           if (!Module || !Module.FS || typeof Module.ccall !== "function") throw new Error("game runtime is not ready");
           Module.FS.mkdirTree(DIR);
-          // Clean up stale temp imports from previous handoffs (best-effort). We do NOT unlink
-          // the current file after ccall because boot-wasm strings indicate imports may be queued
-          // asynchronously ("too many files are waiting to be imported..."), so immediate unlink is unsafe.
-          try {
-            for (const entry of Module.FS.readdir(DIR)) {
-              if (entry === "." || entry === "..") continue;
-              try { Module.FS.unlink(`${DIR}/${entry}`); } catch {}
-            }
-          } catch {}
+          // Keep every handoff file for this runtime session. cronus_open_document queues
+          // imports asynchronously, and there is no completion callback exposed to JS.
+          // Clearing this directory before a later import can delete a file the engine
+          // has not consumed yet. MEMFS is recreated on page reload.
           memPath = `${DIR}/${uniqueMemName(name)}`;
           Module.FS.writeFile(memPath, data);
           // Engine result is opaque: ccall returns void and no success signal is exposed.
