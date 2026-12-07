@@ -5,7 +5,8 @@ export function attachProxy(client, {
   lookup,
   WebSocketImpl = WebSocket,
   allowedHosts = [],
-  validateDestinationImpl = validateDestination
+  validateDestinationImpl = validateDestination,
+  timeouts = limits
 } = {}) {
   let upstream;
   let configured = false;
@@ -13,7 +14,7 @@ export function attachProxy(client, {
   let queuedBytes = 0;
   let idleTimer;
   const queue = [];
-  const connectTimer = setTimeout(() => fail(1013, 'setup timeout'), limits.connectTimeoutMs);
+  const connectTimer = setTimeout(() => fail(1013, 'setup timeout'), timeouts.connectTimeoutMs);
   const fail = (code, reason) => {
     clearTimeout(connectTimer);
     clearTimeout(idleTimer);
@@ -22,7 +23,7 @@ export function attachProxy(client, {
   };
   const touch = () => {
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => fail(1001, 'idle timeout'), limits.idleTimeoutMs);
+    idleTimer = setTimeout(() => fail(1001, 'idle timeout'), timeouts.idleTimeoutMs);
   };
 
   client.on('message', async (data, isBinary) => {
@@ -60,9 +61,9 @@ export function attachProxy(client, {
       upstream.on('error', () => fail(1011, 'upstream failure'));
       return;
     }
-    if (bytes.length > limits.maxFrameBytes) return fail(1009, 'frame too large');
+    if (bytes.length > timeouts.maxFrameBytes) return fail(1009, 'frame too large');
     if (!upstream || upstream.readyState !== upstream.OPEN) {
-      if (queue.length >= limits.maxQueueFrames || queuedBytes + bytes.length > limits.maxQueueBytes) return fail(1013, 'queue full');
+      if (queue.length >= timeouts.maxQueueFrames || queuedBytes + bytes.length > timeouts.maxQueueBytes) return fail(1013, 'queue full');
       queue.push(isBinary ? bytes : bytes.toString('utf8'));
       queuedBytes += bytes.length;
       return;
