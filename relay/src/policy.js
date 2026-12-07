@@ -4,24 +4,60 @@ import net from 'node:net';
 const MAX_URL = 2048;
 const allowedHeaders = new Set(['authorization', 'user-agent', 'accept', 'origin', 'x-request-id']);
 
-function privateAddress(address) {
-  if (net.isIPv4(address)) {
-    const p = address.split('.').map(Number);
-    return p[0] === 10 || p[0] === 127 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] === 0 || (p[0] === 169 && p[1] === 254);
+function publicAddress(address) {
+  const version = net.isIP(address);
+  if (version === 4) {
+    const [a, b, c] = address.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && (b === 0 || b === 168 || (b === 88 && c === 99))) return false;
+    if (a === 192 && b === 0 && c === 2) return false;
+    if (a === 198 && (b === 18 || b === 19 || b === 51)) return false;
+    if (a === 203 && b === 0 && c === 113) return false;
+    return true;
   }
-  const v = address.toLowerCase();
-  return v === '::1' || v === '::' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe8') || v.startsWith('fe9') || v.startsWith('fea') || v.startsWith('feb');
+  if (version === 6) {
+    const value = address.toLowerCase().split('%')[0];
+    const first = Number.parseInt(value.split(':')[0] || '0', 16);
+    // Only global-unicast 2000::/3 is eligible. This excludes mapped IPv4,
+    // loopback, unspecified, ULA, link-local, multicast and reserved space.
+    if (first < 0x2000 || first > 0x3fff) return false;
+    if (/^2001:(?:0|2|db8|10|[1-1][0-9a-f])(?::|$)/.test(value)) return false;
+    if (value.startsWith('2002:') || value.startsWith('3fff:')) return false;
+    return true;
+  }
+  return false;
 }
 
-export async function validateDestination(raw, lookup = dns.lookup) {
+function normalizeHost(hostname) {
+  return hostname.replace(/^\\[|\\]$/g, '').toLowerCase().replace(/\\.$/, '');
+}
+
+export async function validateDestination(raw, lookup = dns.lookup, allowedHosts = []) {
   if (typeof raw !== 'string' || raw.length > MAX_URL) throw new Error('invalid destination');
   let url;
   try { url = new URL(raw); } catch { throw new Error('invalid destination'); }
-  if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.hash || url.pathname !== '/' || url.search) throw new Error('destination must be ws/wss with no credentials or path');
-  if (net.isIP(url.hostname) && privateAddress(url.hostname)) throw new Error('private destination blocked');
-  const records = await lookup(url.hostname, {all: true, verbatim: true});
-  if (!records.length || records.some(({address}) => privateAddress(address))) throw new Error('private destination blocked');
-  return url;
+  if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.hash || url.pathname !== '/' || url.search) {
+    throw new Error('destination must be ws/wss with no credentials or path');
+  }
+  const hostname = normalizeHost(url.hostname);
+  if (!allowedHosts.some((host) => normalizeHost(host) === hostname)) throw new Error('destination host not allowlisted');
+  const records = net.isIP(hostname)
+    ? [{address: hostname, family: net.isIP(hostname)}]
+    : await lookup(hostname, {all: true, verbatim: true});
+  if (!records.length || records.some(({address}) => !publicAddress(address))) throw new Error('non-public destination blocked');
+  return {url, address: records[0].address, family: records[0].family || net.isIP(records[0].address)};
+}
+
+export function pinnedLookup(address, family) {
+  return (_hostname, options, callback) => {
+    if (typeof options === 'function') callback = options;
+    const record = {address, family};
+    if (options && typeof options === 'object' && options.all) callback(null, [record]);
+    else callback(null, address, family);
+  };
 }
 
 export function sanitizeHeaders(input = {}) {
@@ -29,7 +65,7 @@ export function sanitizeHeaders(input = {}) {
   const output = {};
   for (const [key, value] of Object.entries(input)) {
     const lower = key.toLowerCase();
-    if (!allowedHeaders.has(lower) || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) || typeof value !== 'string' || value.length > 512 || /[\r\n\0]/.test(value)) throw new Error('header not allowed');
+    if (!allowedHeaders.has(lower) || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) || typeof value !== 'string' || value.length > 512 || /[\\r\\n\\0]/.test(value)) throw new Error('header not allowed');
     output[key] = value;
   }
   return output;
