@@ -1,7 +1,7 @@
 # Bedrock Addon Compatibility Audit / Incremental Fixes
 
 Date: 2026-12-07  
-Branch: `main` (no commit/push made)
+Branch: `main` (incremental fixes committed directly; CI/deployment pending)
 
 ## Scope / honesty
 
@@ -213,3 +213,19 @@ are retained for the page/runtime session; MEMFS is recreated on page reload.
 This fixes the JS-side lifetime race but does not prove extraction, registration,
 or activation. Session memory use can grow with the total size of imported
 archives, and there is still no engine completion callback exposed to JS.
+
+
+## Follow-up: ZIP central-directory validation hardening (2026-12-07)
+
+Static review found the scanner trusted several ZIP directory fields too loosely:
+- central-directory entries were bounded by the whole archive rather than the declared central-directory region;
+- the parser did not verify EOCD comment length or reject multi-disk archives;
+- entry counts were unbounded, allowing excessive parsing work;
+- ZIP64 per-entry extra fields could be truncated without a clear rejection;
+- local-file payloads were not required to end before the central directory.
+
+Fixed in commits:
+- `76695db3b63e11bc24142755bc1461bd49a8e552`: enforce EOCD/ZIP64 layout, disk/count consistency, 100,000-entry cap, central-directory bounds, ZIP64 extra-field lengths, and local-data boundaries.
+- `147816981e91c1d161f9298ad4e71808b3252944`: explicitly verify ZIP64 entries-on-disk equals total entries.
+
+These are defensive parser checks, not proof that all valid Bedrock archives are accepted. In particular, multi-disk ZIP is intentionally rejected. Browser/Node regression fixtures and real-device import tests still need to run after this change.
