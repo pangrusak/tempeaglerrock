@@ -229,3 +229,28 @@ Fixed in commits:
 - `147816981e91c1d161f9298ad4e71808b3252944`: explicitly verify ZIP64 entries-on-disk equals total entries.
 
 These are defensive parser checks, not proof that all valid Bedrock archives are accepted. In particular, multi-disk ZIP is intentionally rejected. Browser/Node regression fixtures and real-device import tests still need to run after this change.
+
+
+## Follow-up: bound retained handoff memory (2026-12-07)
+
+Because the engine import queue is asynchronous and JS has no consumption callback,
+the previous race fix retains handed-off MEMFS files until the page reloads. That
+avoids deleting files too early, but without a limit repeated imports could grow
+the game's MEMFS usage without bound.
+
+Added a 256 MiB cumulative handoff budget per runtime session in
+`index.html`:
+- The selected File.size is checked before allocating its ArrayBuffer.
+- Accepted handoffs reserve their byte count before calling
+  `cronus_open_document`.
+- Further imports are rejected with a reload instruction after the budget is
+  exhausted. Saved archives remain in OPFS and can be re-sent in a fresh session.
+
+Commits:
+- `21fa626ae8d693d17bcd390e5629b2b37cbf46cc`
+- `d7408116468803865ff5aa673f64ffe7ae4573b4`
+
+This is a safety bound, not a measured optimal memory budget. It intentionally
+favors protecting the 4 GiB Chromebook from unbounded MEMFS growth over allowing
+unlimited queued imports. The budget is conservative and may need adjustment
+after testing representative large worlds/addons on the target device.
