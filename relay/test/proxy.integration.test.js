@@ -4,6 +4,7 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {WebSocket, WebSocketServer} from 'ws';
 import {attachProxy} from '../src/proxy.js';
+import {limits} from '../src/policy.js';
 
 test('forwards text and binary frames in both directions and mirrors upstream close', {timeout: 15000}, async (t) => {
   const upstreamServer = new WebSocketServer({host: '127.0.0.1', port: 0});
@@ -22,6 +23,7 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   relayServer.on('upgrade', (request, socket, head) => {
     relayWss.handleUpgrade(request, socket, head, (client) => {
       attachProxy(client, {
+        timeouts: request.url === '/timeout' ? {...limits, connectTimeoutMs: 50} : limits,
         allowedHosts: ['allowed.example'],
         validateDestinationImpl: async (raw, _lookup, allowedHosts) => {
           const requested = new URL(raw);
@@ -39,9 +41,12 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   relayServer.listen(0, '127.0.0.1');
   await once(relayServer, 'listening');
 
-  const client = new WebSocket(`ws://127.0.0.1:${relayServer.address().port}/__cronus/ws`);
+  const relayUrl = `ws://127.0.0.1:${relayServer.address().port}/__cronus/ws`;
+  const client = new WebSocket(relayUrl);
+  let timeoutClient;
   t.after(async () => {
     if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) client.terminate();
+    if (timeoutClient && (timeoutClient.readyState === WebSocket.OPEN || timeoutClient.readyState === WebSocket.CONNECTING)) timeoutClient.terminate();
     if (upstreamSocket && upstreamSocket.readyState !== WebSocket.CLOSED) upstreamSocket.terminate();
     await new Promise((resolve) => relayWss.close(resolve));
     await new Promise((resolve) => upstreamServer.close(resolve));
@@ -79,4 +84,10 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   const [closeCode, closeReason] = await clientClosed;
   assert.equal(closeCode, 4001);
   assert.equal(closeReason.toString(), 'upstream complete');
+
+  timeoutClient = new WebSocket(`ws://127.0.0.1:${relayServer.address().port}/timeout`);
+  await once(timeoutClient, 'open');
+  const [timeoutCode, timeoutReason] = await once(timeoutClient, 'close');
+  assert.equal(timeoutCode, 1013);
+  assert.equal(timeoutReason.toString(), 'setup timeout');
 });
