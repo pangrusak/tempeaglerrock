@@ -1,0 +1,1160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EaglerRock Chromebook Offline POC</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<style>
+  :root { color-scheme: dark; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+  body { margin: 0 auto; max-width: 1080px; padding: 24px 18px 64px; background: #101418; color: #e8edf2; }
+  h1 { margin: 0 0 4px; font-size: 1.7rem; }
+  h2 { margin-top: 0; font-size: 1.15rem; }
+  p, li { line-height: 1.5; }
+  .muted { color: #9aa7b4; }
+  .warn { border-left: 4px solid #d7a83b; background: #262116; padding: 10px 14px; }
+  .info { border-left: 4px solid #4c8ed9; background: #14202b; padding: 10px 14px; }
+  .card { border: 1px solid #2a3440; border-radius: 10px; background: #151b22; padding: 14px 16px; margin-top: 12px; }
+  button { background: #2563eb; border: 0; border-radius: 7px; color: white; cursor: pointer; font: inherit; padding: 8px 12px; margin: 4px 6px 4px 0; }
+  button.secondary { background: #334155; }
+  button.danger { background: #9f1239; }
+  button:disabled { cursor: not-allowed; opacity: .5; }
+  label { display: inline-flex; align-items: center; gap: 7px; margin: 8px 14px 8px 0; }
+  input[type="checkbox"] { width: 17px; height: 17px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { text-align: left; border-bottom: 1px solid #28323d; padding: 8px 6px; vertical-align: top; }
+  th { color: #9aa7b4; font-weight: 600; }
+  .pass { color: #7ee787; font-weight: 700; }
+  .fail { color: #ff7b72; font-weight: 700; }
+  .pending { color: #d7a83b; font-weight: 700; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #0b0f13; border: 1px solid #2a3440; border-radius: 8px; padding: 10px; font-size: .85rem; }
+  .bar { height: 9px; background: #26303b; border-radius: 99px; overflow: hidden; margin: 8px 0; }
+  .bar > div { height: 100%; width: 0; background: #2563eb; transition: width .2s; }
+  .small { font-size: .86rem; }
+</style>
+</head>
+<body>
+  <h1>EaglerRock Chromebook Offline POC</h1>
+  <p class="muted">Isolated service-worker / cross-origin-isolation experiment. This is not the production game.</p>
+
+  <div class="warn">
+    This POC only proves the browser platform pieces. It must be hosted over HTTPS (or
+    <code>http://localhost</code>) on the same origin as <code>sw.js</code> and <code>probe-worker.js</code>.
+    A normal <code>file://</code> page cannot do this. No Chromebook compatibility is claimed until the full
+    offline relaunch test is performed on the actual managed device.
+  </div>
+
+  <div class="info small">
+    First visit: run <strong>Download + verify cache</strong>, then press <strong>Reload page</strong> once.
+    Before that reload the page is not controlled by the service worker, so isolation and worker checks are
+    expected to show FAIL. After the reload, all online checks should PASS.
+  </div>
+
+  <div class="card">
+    <h2>Setup</h2>
+    <p id="swSupport" class="small">Checking service worker support...</p>
+    <label><input id="includePackages" type="checkbox"> Include real game packages (only if hosted on this origin)</label>
+    <label><input id="forceRedownload" type="checkbox"> Force re-download instead of reusing a verified cache</label>
+    <div>
+      <button id="setupBtn" disabled>Download + verify cache</button>
+      <button id="reloadBtn" class="secondary">Reload page</button>
+      <button id="runBtn" class="secondary">Run verification</button>
+      <button id="resetBtn" class="danger">Reset POC</button>
+    </div>
+    <div class="bar"><div id="progressBar"></div></div>
+    <p id="setupStatus" class="small">Not set up.</p>
+    <pre id="setupLog">No setup activity yet.</pre>
+  </div>
+
+  <div class="card">
+    <h2>Offline relaunch checkpoint</h2>
+    <p class="small">
+      Arm this before disconnecting Wi-Fi. Then close the tab, disconnect Wi-Fi, and reopen the same bookmark.
+      The page will only PASS the offline tests when a network probe also fails, not merely because a checkbox was clicked.
+    </p>
+    <button id="armBtn" class="secondary">Prepare offline relaunch</button>
+    <button id="confirmBtn" class="secondary">Confirm this reload was offline</button>
+    <button id="clearBtn" class="secondary">Clear offline results</button>
+    <p id="offlineState" class="small">No checkpoint recorded.</p>
+  </div>
+
+  <div class="card">
+    <h2>Browser state</h2>
+    <pre id="state">Loading...</pre>
+  </div>
+
+  <div class="card">
+    <h2>Verification results (13 checks)</h2>
+    <table>
+      <thead><tr><th>#</th><th>Test</th><th>Result</th><th>Detail</th></tr></thead>
+      <tbody id="results"><tr><td colspan="4">Running...</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Resource handling self-tests</h2>
+    <p class="small">GET, MIME type, cache-first serving, range 206, and invalid-range 416. These are supplementary to the 13 isolation checks.</p>
+    <button id="resourceBtn" class="secondary">Run resource self-tests</button>
+    <table>
+      <thead><tr><th>Test</th><th>Result</th><th>Detail</th></tr></thead>
+      <tbody id="resourceResults"><tr><td colspan="3">Run after setup and reload.</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Evidence report</h2>
+    <p class="small">Export this after the offline relaunch. It includes the 13 results, timestamps, browser state, cache manifest, and any external requests observed.</p>
+    <button id="exportBtn" class="secondary">Export JSON report</button>
+    <button id="copyBtn" class="secondary">Copy report</button>
+    <pre id="reportOut">No report generated yet.</pre>
+  </div>
+
+  <script>
+  "use strict";
+
+  // Hashes for files other than index.html. index.html is cached and
+  // size-checked, but a file cannot safely contain a verified hash of itself.
+  const EXPECTED_HASHES = {
+    "./probe-worker.js": "300f8b7cc472160aefbfd82892f4d157dbe14717f1547e4dfdf1f7b677117412",
+    "./manifest.webmanifest": "cdb7e997a4715e208f64230670b1c231fa15a30c0a36d01abe8a98db5a7183e6"
+  };
+
+  // Tiny WASM module:
+  //   - imports env.memory as shared, min 1 page, max 2 pages
+  //   - exports atomic_write_read(offset, value)
+  //   - uses i32.atomic.store and i32.atomic.load, so a non-shared memory
+  //     substitute cannot work.
+  const SHARED_MEMORY_WASM_BASE64 =
+    "AGFzbQEAAAABBwFgAn9/AX8CEAEDZW52Bm1lbW9yeQIDAQIDAgEABxUBEWF0b21pY193cml0ZV9yZWFkAAAKEgEQACAAIAH+FwIAIAD+EAIACw==";
+
+  const CACHE_PREFIX = "eaglerock-offline-poc-";
+  const RESULTS_KEY = "eaglerock-offline-poc.results";
+  const ARM_KEY = "eaglerock-offline-poc.offline-armed";
+  const ARM_SESSION_KEY = "eaglerock-offline-poc.offline-armed-session";
+  const CONFIRMED_KEY = "eaglerock-offline-poc.offline-confirmed";
+
+  const TEST_NAMES = [
+    "Service worker registered",
+    "Page controlled by service worker",
+    "Service-worker response includes COOP: same-origin",
+    "Service-worker response includes COEP: require-corp",
+    "window.crossOriginIsolated === true",
+    'typeof SharedArrayBuffer === "function"',
+    "Shared WebAssembly.Memory creation succeeds",
+    "Worker starts and responds",
+    "Worker and page exchange data through Atomics",
+    "Shared-memory WASM (with atomic ops) executes",
+    "Page reloads with network disabled",
+    "Worker still loads offline",
+    "Shared-memory WASM still passes offline"
+  ];
+
+  let results = loadResults();
+  let activeRegistration = null;
+  let setupLogLines = [];
+  let lastWorkerResult = null;
+  let lastWasmResult = null;
+  let lastHeaderInspection = null;
+  let lastOffline = null;
+  let lastCacheManifest = null;
+  let lastResourceRows = [];
+  let externalRequests = [];
+  let verifying = false;
+
+  const $ = (id) => document.getElementById(id);
+
+  function loadResults() {
+    try {
+      return JSON.parse(localStorage.getItem(RESULTS_KEY) || "{}");
+    } catch {
+      return {};
+    }
+  }
+
+  function saveResults() {
+    try { localStorage.setItem(RESULTS_KEY, JSON.stringify(results)); } catch {}
+  }
+
+  function setResult(index, ok, detail, extra) {
+    results[index] = Object.assign({
+      ok: !!ok,
+      detail: String(detail || ""),
+      at: new Date().toISOString()
+    }, extra || {});
+    saveResults();
+    renderResults();
+  }
+
+  function setPending(index, detail) {
+    results[index] = {
+      pending: true,
+      detail: String(detail || ""),
+      at: new Date().toISOString()
+    };
+    saveResults();
+    renderResults();
+  }
+
+  function renderResults() {
+    const body = $("results");
+    body.textContent = "";
+    TEST_NAMES.forEach((name, i) => {
+      const result = results[i];
+      const tr = document.createElement("tr");
+      const td0 = document.createElement("td");
+      td0.textContent = String(i + 1);
+      const td1 = document.createElement("td");
+      td1.textContent = name;
+      const td2 = document.createElement("td");
+      const td3 = document.createElement("td");
+      if (!result) {
+        td2.className = "pending";
+        td2.textContent = "NOT RUN";
+        td3.textContent = "";
+      } else if (result.pending) {
+        td2.className = "pending";
+        td2.textContent = "NOT RUN";
+        td3.textContent = result.detail;
+      } else {
+        td2.className = result.ok ? "pass" : "fail";
+        td2.textContent = result.ok ? "PASS" : "FAIL";
+        td3.textContent = result.detail + (result.recordedAt ? ` [recorded ${result.recordedAt}]` : "");
+      }
+      tr.append(td0, td1, td2, td3);
+      body.appendChild(tr);
+    });
+  }
+
+  function renderResourceResults(rows) {
+    lastResourceRows = rows;
+    const body = $("resourceResults");
+    body.textContent = "";
+    if (!rows.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 3;
+      td.textContent = "Run after setup and reload.";
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      const td0 = document.createElement("td");
+      td0.textContent = row.name;
+      const td1 = document.createElement("td");
+      const td2 = document.createElement("td");
+      if (row.pending) {
+        td1.className = "pending";
+        td1.textContent = "NOT RUN";
+      } else {
+        td1.className = row.ok ? "pass" : "fail";
+        td1.textContent = row.ok ? "PASS" : "FAIL";
+      }
+      td2.textContent = row.detail;
+      tr.append(td0, td1, td2);
+      body.appendChild(tr);
+    }
+  }
+
+  function appendSetupLog(line) {
+    setupLogLines.push(`[${new Date().toISOString()}] ${line}`);
+    if (setupLogLines.length > 60) setupLogLines.shift();
+    $("setupLog").textContent = setupLogLines.join("\n");
+  }
+
+  function headerValue(text, wanted) {
+    if (!text) return null;
+    if (typeof text === "object" && typeof text.get === "function") {
+      try { return text.get(wanted); } catch { return null; }
+    }
+    const lines = String(text).split(/\r?\n/);
+    for (const line of lines) {
+      const at = line.indexOf(":");
+      if (at < 0) continue;
+      if (line.slice(0, at).trim().toLowerCase() === wanted.toLowerCase()) {
+        return line.slice(at + 1).trim();
+      }
+    }
+    return null;
+  }
+
+  function withTimeout(promise, ms, label) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+      promise.then(
+        (value) => { clearTimeout(timer); resolve(value); },
+        (error) => { clearTimeout(timer); reject(error); }
+      );
+    });
+  }
+
+  async function registerServiceWorker() {
+    if (!("serviceWorker" in navigator)) {
+      throw new Error("Service Worker API is unavailable");
+    }
+    // Reuse an existing registration when offline. Calling register() again
+    // can attempt a network update and is unnecessary (and slower) offline.
+    let registration = await navigator.serviceWorker.getRegistration("./");
+    if (!registration) {
+      registration = await navigator.serviceWorker.register("./sw.js", {
+        scope: "./",
+        updateViaCache: "none"
+      });
+    }
+    await withTimeout(navigator.serviceWorker.ready, 20000, "service worker ready");
+    activeRegistration = registration;
+    return registration;
+  }
+
+  async function waitForActivation(worker) {
+    if (worker.state === "activated") return;
+    await withTimeout(new Promise((resolve, reject) => {
+      worker.addEventListener("statechange", () => {
+        if (worker.state === "activated") resolve();
+        if (worker.state === "redundant") reject(new Error("service worker became redundant"));
+      });
+    }), 20000, "service worker activation");
+  }
+
+  async function getActiveWorker(registration) {
+    if (registration.waiting) {
+      registration.waiting.postMessage({ type: "SKIP_WAITING" });
+      await waitForActivation(registration.waiting);
+    }
+    if (registration.installing) {
+      await waitForActivation(registration.installing);
+    }
+    if (registration.active) return registration.active;
+    await withTimeout(navigator.serviceWorker.ready, 20000, "service worker ready");
+    return registration.active;
+  }
+
+  async function inspectIsolationHeaders() {
+    const navEntry = performance.getEntriesByType("navigation")[0];
+    const navHeaders = navEntry && navEntry.responseHeaders ? navEntry.responseHeaders : "";
+    let coop = headerValue(navHeaders, "Cross-Origin-Opener-Policy");
+    let coep = headerValue(navHeaders, "Cross-Origin-Embedder-Policy");
+    let source = coop || coep ? "navigation timing responseHeaders" : "";
+
+    if (!coop || !coep) {
+      const response = await fetch("./index.html", {
+        cache: "no-store",
+        credentials: "same-origin"
+      });
+      coop = coop || response.headers.get("Cross-Origin-Opener-Policy");
+      coep = coep || response.headers.get("Cross-Origin-Embedder-Policy");
+      const fetchSource = navigator.serviceWorker.controller
+        ? "service worker response for index.html"
+        : "network response for index.html (page not yet controlled by the service worker)";
+      source = source ? `${source} + ${fetchSource}` : fetchSource;
+    }
+
+    return { coop, coep, source, navHeaders };
+  }
+
+  function probeWorker() {
+    return new Promise((resolve) => {
+      let buffer;
+      try {
+        buffer = new SharedArrayBuffer(16);
+      } catch (error) {
+        resolve({
+          started: false,
+          error: `SharedArrayBuffer is unavailable: ${String(error && error.message || error)}`
+        });
+        return;
+      }
+
+      let worker;
+      try {
+        worker = new Worker("./probe-worker.js", { name: "er-offline-probe" });
+      } catch (error) {
+        resolve({ started: false, error: String(error && error.message || error) });
+        return;
+      }
+
+      let settled = false;
+      const timer = setTimeout(() => finish({
+        started: true,
+        error: "worker timed out after 10000 ms"
+      }), 10000);
+
+      function finish(value) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { worker.terminate(); } catch {}
+        resolve(value);
+      }
+
+      worker.onerror = (event) => finish({
+        started: false,
+        error: `worker load/script error: ${event.message || "unknown"}`
+      });
+
+      worker.onmessage = (event) => {
+        const data = event.data || {};
+        const mainObserved = Atomics.load(new Int32Array(buffer, 0, 4), 0);
+        const mainMarker = Atomics.load(new Int32Array(buffer, 0, 4), 1);
+        finish({
+          started: true,
+          result: data,
+          mainObserved,
+          mainMarker
+        });
+      };
+
+      const words = new Int32Array(buffer, 0, 4);
+      words[0] = 41;
+      words[1] = 0;
+      worker.postMessage({ type: "check", buffer, expected: 41 });
+    });
+  }
+
+  async function runSharedMemoryWasm(memory) {
+    const bytes = base64ToBytes(SHARED_MEMORY_WASM_BASE64);
+    const module = await WebAssembly.compile(bytes);
+    const instance = await WebAssembly.instantiate(module, { env: { memory } });
+    const fn = instance.exports.atomic_write_read;
+    if (typeof fn !== "function") {
+      throw new Error("WASM module does not export atomic_write_read");
+    }
+    const offset = 8;
+    const value = 0x12345678;
+    const returned = fn(offset, value) >>> 0;
+    const hostRead = new Uint32Array(memory.buffer)[offset / 4] >>> 0;
+    const ok = returned === value && hostRead === value;
+    return {
+      ok,
+      detail: `atomic_write_read returned 0x${returned.toString(16)}, host read 0x${hostRead.toString(16)}; module imports env.memory shared=true with maximum=2 and uses i32.atomic.store/load`
+    };
+  }
+
+  function base64ToBytes(base64) {
+    const binary = atob(base64);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+    return out;
+  }
+
+  async function checkOfflineNow() {
+    if (!navigator.onLine) {
+      return { offline: true, detail: "navigator.onLine is false" };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(`./__network_probe__?t=${Date.now()}-${Math.random()}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal
+      });
+      // Only the POC service worker's explicit sentinel counts as offline.
+      // A random network 504 or a transient fetch error must not be enough.
+      if (response.status === 504 && response.headers.get("X-POC-Offline") === "1") {
+        return { offline: true, detail: "network probe returned the service-worker offline sentinel (HTTP 504, X-POC-Offline: 1)" };
+      }
+      return { offline: false, detail: `network probe reached the network (HTTP ${response.status})` };
+    } catch (error) {
+      return { offline: false, detail: `network probe failed without the offline sentinel: ${String(error && error.message || error)}` };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function runVerification() {
+    if (verifying) return;
+    verifying = true;
+    $("runBtn").disabled = true;
+    try {
+      lastWorkerResult = null;
+      lastWasmResult = null;
+
+      let registration = null;
+      try {
+        registration = await navigator.serviceWorker.getRegistration("./");
+        if (!registration) registration = await registerServiceWorker();
+        activeRegistration = registration;
+        setResult(0, true, `scope=${registration.scope}; active=${registration.active ? registration.active.scriptURL : "none"}`);
+      } catch (error) {
+        setResult(0, false, String(error && error.message || error));
+      }
+
+      setResult(1, !!navigator.serviceWorker.controller,
+        navigator.serviceWorker.controller
+          ? `controller=${navigator.serviceWorker.controller.scriptURL}`
+          : "no controller; reload once after registration/setup");
+
+      try {
+        const headersInfo = await inspectIsolationHeaders();
+        lastHeaderInspection = headersInfo;
+        setResult(2, headersInfo.coop === "same-origin",
+          `header=${JSON.stringify(headersInfo.coop)}; source=${headersInfo.source}. Chrome does not expose navigation headers here; test 5 proves whether Chrome applied them.`);
+        setResult(3, headersInfo.coep === "require-corp",
+          `header=${JSON.stringify(headersInfo.coep)}; source=${headersInfo.source}. Chrome does not expose navigation headers here; test 5 proves whether Chrome applied them.`);
+      } catch (error) {
+        setResult(2, false, `header check failed: ${String(error && error.message || error)}`);
+        setResult(3, false, `header check failed: ${String(error && error.message || error)}`);
+      }
+
+      setResult(4, window.crossOriginIsolated === true,
+        `crossOriginIsolated=${window.crossOriginIsolated}`);
+      setResult(5, typeof SharedArrayBuffer === "function",
+        `typeof SharedArrayBuffer=${typeof SharedArrayBuffer}; typeof Atomics=${typeof Atomics}`);
+
+      let memory = null;
+      try {
+        memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+        setResult(6, true,
+          `shared=true; initial=${memory.buffer.byteLength / 65536} page; maximum=2 pages`);
+      } catch (error) {
+        setResult(6, false, String(error && error.message || error));
+      }
+
+      lastWorkerResult = await probeWorker().catch((error) => ({
+        started: false,
+        error: String(error && error.message || error)
+      }));
+      if (lastWorkerResult.started) {
+        const workerData = lastWorkerResult.result || {};
+        setResult(7, true,
+          `worker responded; worker crossOriginIsolated=${workerData.crossOriginIsolated}; SharedArrayBuffer=${workerData.sharedArrayBuffer}; Atomics=${workerData.atomics}`);
+        const atomicsOk = workerData.ok === true &&
+          workerData.observed === 41 &&
+          workerData.value === 42 &&
+          workerData.marker === 0x1234 &&
+          lastWorkerResult.mainObserved === 42 &&
+          lastWorkerResult.mainMarker === 0x1234;
+        setResult(8, atomicsOk,
+          atomicsOk
+            ? "worker read 41 from page, wrote 42/0x1234; page read 42/0x1234 back through Atomics"
+            : `Atomics exchange failed: ${workerData.error || JSON.stringify({
+                observed: workerData.observed,
+                value: workerData.value,
+                marker: workerData.marker,
+                mainObserved: lastWorkerResult.mainObserved,
+                mainMarker: lastWorkerResult.mainMarker
+              })}`);
+      } else {
+        setResult(7, false, `worker failed to start: ${lastWorkerResult.error}`);
+        setResult(8, false, `worker failed to start: ${lastWorkerResult.error}`);
+      }
+
+      try {
+        if (!memory) throw new Error("shared WebAssembly.Memory was not created");
+        lastWasmResult = await runSharedMemoryWasm(memory);
+        setResult(9, lastWasmResult.ok, lastWasmResult.detail);
+      } catch (error) {
+        setResult(9, false, String(error && error.message || error));
+      }
+
+      const net = await checkOfflineNow();
+      lastOffline = net;
+      const armed = !!localStorage.getItem(ARM_KEY);
+      const sameTab = sessionStorage.getItem(ARM_SESSION_KEY) === "1";
+      const confirmed = localStorage.getItem(CONFIRMED_KEY);
+      const recorded = results[10] && results[10].offline === true;
+
+      if (armed && net.offline && sameTab) {
+        setResult(10, false, "the network is offline, but this is still the armed tab; close the tab and reopen the same bookmark so the session marker is gone");
+        setPending(11, "offline relaunch not confirmed in a new tab");
+        setPending(12, "offline relaunch not confirmed in a new tab");
+      } else if (armed && !net.offline) {
+        setResult(10, false, `offline relaunch armed but the network probe still succeeded: ${net.detail}`);
+        setPending(11, "offline relaunch not confirmed");
+        setPending(12, "offline relaunch not confirmed");
+      } else if (net.offline && (armed || confirmed || recorded)) {
+        const now = new Date().toISOString();
+        if (!confirmed) localStorage.setItem(CONFIRMED_KEY, now);
+        localStorage.removeItem(ARM_KEY);
+        setResult(10, true, `page reopened while offline at ${now}: ${net.detail}`, {
+          offline: true,
+          recordedAt: (results[10] && results[10].recordedAt) || now,
+          network: net.detail
+        });
+        setResult(11, !!(lastWorkerResult && lastWorkerResult.started && lastWorkerResult.result && lastWorkerResult.result.ok),
+          `worker probe ran while offline: ${lastWorkerResult && lastWorkerResult.started ? "started and responded" : "did not start"}`,
+          { offline: true, recordedAt: now });
+        setResult(12, !!(lastWasmResult && lastWasmResult.ok),
+          lastWasmResult ? `offline WASM result: ${lastWasmResult.detail}` : "offline WASM did not run",
+          { offline: true, recordedAt: now });
+      } else if (recorded) {
+        const at = results[10].recordedAt || results[10].at;
+        setResult(10, true, `offline evidence recorded at ${at}; current network is online (${net.detail})`, {
+          offline: true,
+          recordedAt: at,
+          network: results[10].network
+        });
+        setResult(11, !!(results[11] && results[11].ok),
+          `offline evidence recorded at ${(results[11] && (results[11].recordedAt || results[11].at)) || at}`,
+          { offline: true, recordedAt: (results[11] && results[11].recordedAt) || at });
+        setResult(12, !!(results[12] && results[12].ok),
+          `offline evidence recorded at ${(results[12] && (results[12].recordedAt || results[12].at)) || at}`,
+          { offline: true, recordedAt: (results[12] && results[12].recordedAt) || at });
+      } else {
+        setPending(10, "arm the checkpoint, disconnect the network, close the tab, then reopen the bookmark");
+        setPending(11, "requires the offline relaunch");
+        setPending(12, "requires the offline relaunch");
+      }
+
+      updateOfflineStatus();
+      await renderState();
+      await runResourceTests();
+    } finally {
+      verifying = false;
+      $("runBtn").disabled = false;
+    }
+  }
+
+  async function runResourceTests() {
+    if (!navigator.serviceWorker.controller) {
+      renderResourceResults([{
+        name: "Resource self-tests",
+        pending: true,
+        detail: "Reload once so the service worker controls this page, then run these tests."
+      }]);
+      return;
+    }
+
+    const found = await findCacheManifest();
+    if (!found) {
+      renderResourceResults([{
+        name: "Resource self-tests",
+        pending: true,
+        detail: "No verified POC cache found. Run setup first."
+      }]);
+      return;
+    }
+
+    const rows = [];
+    const add = (name, ok, detail, pending) => rows.push({ name, ok, detail, pending: !!pending });
+
+    try {
+      const response = await fetch("./index.html", { cache: "no-store", credentials: "same-origin" });
+      const type = response.headers.get("Content-Type") || "";
+      const swState = response.headers.get("X-POC-Cache");
+      add("GET index.html returns 200", response.status === 200,
+        `status=${response.status}; content-type=${type}; X-POC-Cache=${swState || "(missing)"}`);
+      add("index.html MIME type", /^text\/html/.test(type), `content-type=${type}`);
+      add("index.html served cache-first by SW", swState === "hit",
+        swState ? `X-POC-Cache=${swState}` : "X-POC-Cache header missing; response did not come from the POC cache");
+    } catch (error) {
+      add("GET index.html returns 200", false, `error: ${String(error && error.message || error)}`);
+      add("index.html MIME type", false, "GET failed");
+      add("index.html served cache-first by SW", false, "GET failed");
+    }
+
+    try {
+      const response = await fetch("./manifest.webmanifest", { cache: "no-store" });
+      const type = response.headers.get("Content-Type") || "";
+      add("manifest MIME type", /^application\/manifest\+json/.test(type), `content-type=${type}`);
+    } catch (error) {
+      add("manifest MIME type", false, `error: ${String(error && error.message || error)}`);
+    }
+
+    try {
+      const response = await fetch("./probe-worker.js", { cache: "no-store" });
+      const type = response.headers.get("Content-Type") || "";
+      add("worker MIME type", /^(text|application)\/javascript/.test(type), `content-type=${type}`);
+    } catch (error) {
+      add("worker MIME type", false, `error: ${String(error && error.message || error)}`);
+    }
+
+    try {
+      const response = await fetch("./index.html", {
+        cache: "no-store",
+        headers: { Range: "bytes=0-99" }
+      });
+      const contentRange = response.headers.get("Content-Range") || "";
+      const contentLength = response.headers.get("Content-Length") || "";
+      const acceptRanges = response.headers.get("Accept-Ranges") || "";
+      const body = await response.arrayBuffer();
+      const ok = response.status === 206 &&
+        /^bytes 0-99\/\d+$/.test(contentRange) &&
+        contentLength === "100" &&
+        acceptRanges === "bytes" &&
+        body.byteLength === 100;
+      add("Range bytes=0-99 returns 206", ok,
+        `status=${response.status}; Content-Range=${contentRange}; Content-Length=${contentLength}; Accept-Ranges=${acceptRanges}; body=${body.byteLength}`);
+    } catch (error) {
+      add("Range bytes=0-99 returns 206", false, `error: ${String(error && error.message || error)}`);
+    }
+
+    try {
+      const response = await fetch("./index.html", {
+        cache: "no-store",
+        headers: { Range: "bytes=999999999-1000000000" }
+      });
+      const contentRange = response.headers.get("Content-Range") || "";
+      const acceptRanges = response.headers.get("Accept-Ranges") || "";
+      const ok = response.status === 416 &&
+        /^bytes \*\/\d+$/.test(contentRange) &&
+        acceptRanges === "bytes";
+      add("Invalid range returns 416", ok,
+        `status=${response.status}; Content-Range=${contentRange}; Accept-Ranges=${acceptRanges}`);
+    } catch (error) {
+      add("Invalid range returns 416", false, `error: ${String(error && error.message || error)}`);
+    }
+
+    const net = await checkOfflineNow();
+    if (net.offline) {
+      try {
+        const response = await fetch("./index.html", { cache: "no-store" });
+        const swState = response.headers.get("X-POC-Cache");
+        add("Cache-first serving while offline", response.status === 200 && swState === "hit",
+          `status=${response.status}; X-POC-Cache=${swState || "(missing)"}; ${net.detail}`);
+      } catch (error) {
+        add("Cache-first serving while offline", false, `error: ${String(error && error.message || error)}`);
+      }
+    } else {
+      add("Cache-first serving while offline", false, "not tested; the network probe is still online", true);
+    }
+
+    renderResourceResults(rows);
+  }
+
+  async function findCacheManifest() {
+    let names;
+    try {
+      names = (await caches.keys())
+        .filter((name) => name.startsWith(CACHE_PREFIX))
+        .sort()
+        .reverse();
+    } catch {
+      return null;
+    }
+    for (const name of names) {
+      const cache = await caches.open(name);
+      const response = await cache.match(new URL("./__manifest__", location.href).href);
+      if (!response) continue;
+      try {
+        return { name, manifest: await response.json() };
+      } catch {}
+    }
+    return null;
+  }
+
+  async function sha256Hex(buffer) {
+    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function loadCacheStatus() {
+    try {
+      const found = await findCacheManifest();
+      lastCacheManifest = found;
+      if (!found) {
+        $("setupStatus").textContent = "Offline-ready: no. No verified POC cache found.";
+        return { found: null, ready: false };
+      }
+
+      const manifest = found.manifest;
+      const byPath = new Map((manifest.resources || []).map((entry) => [entry.path, entry]));
+      const corePaths = ["./index.html", "./probe-worker.js", "./manifest.webmanifest"];
+      const missing = corePaths.filter((path) => !byPath.has(path));
+      const stale = Object.entries(EXPECTED_HASHES)
+        .filter(([path, hash]) => byPath.get(path) && byPath.get(path).sha256 !== hash)
+        .map(([path]) => path);
+
+      // Verify the actual cached bytes, not just the manifest's claims. This
+      // keeps "Offline-ready: yes" honest if a cached file was corrupted or
+      // replaced after setup.
+      const indexEntry = byPath.get("./index.html");
+      const expectedByPath = {
+        "./index.html": indexEntry && indexEntry.sha256,
+        ...EXPECTED_HASHES
+      };
+      try {
+        const cache = await caches.open(found.name);
+        for (const [path, expectedHash] of Object.entries(expectedByPath)) {
+          if (!expectedHash) {
+            if (!missing.includes(path)) missing.push(path);
+            continue;
+          }
+          const cached = await cache.match(new URL(path, location.href).href);
+          if (!cached) {
+            if (!missing.includes(path)) missing.push(path);
+            continue;
+          }
+          const bytes = await cached.arrayBuffer();
+          const entry = byPath.get(path);
+          if (entry && entry.size && entry.size !== bytes.byteLength) {
+            stale.push(`${path} (size ${bytes.byteLength}, expected ${entry.size})`);
+          }
+          const actual = await sha256Hex(bytes);
+          if (actual !== expectedHash) stale.push(`${path} (cached bytes)`);
+        }
+      } catch (error) {
+        stale.push(`cached content check failed: ${String(error && error.message || error)}`);
+      }
+
+      if (missing.length || stale.length) {
+        $("setupStatus").textContent =
+          `Offline-ready: NO. Cached copy is ${missing.length ? "incomplete" : "stale"}. ` +
+          `${missing.length ? `Missing: ${missing.join(", ")}. ` : ""}` +
+          `${stale.length ? `Hash mismatch: ${stale.join(", ")}. ` : ""}` +
+          "Run Download + verify cache again.";
+        return { found, ready: false, missing, stale };
+      }
+
+      $("setupStatus").textContent =
+        `Offline-ready: yes. Cache=${found.name}. ` +
+        `${manifest.resources.length} resources verified. ` +
+        `Persistent storage=${manifest.persistence}. Created=${manifest.created}.`;
+      return { found, ready: true };
+    } catch (error) {
+      $("setupStatus").textContent = `Offline-ready: unknown. Cache check failed: ${String(error && error.message || error)}`;
+      return { found: null, ready: false };
+    }
+  }
+
+  function formatBytes(value) {
+    const number = Number(value || 0);
+    if (!number) return "0 B";
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    const power = Math.min(Math.floor(Math.log(number) / Math.log(1024)), units.length - 1);
+    return `${(number / Math.pow(1024, power)).toFixed(power ? 1 : 0)} ${units[power]}`;
+  }
+
+  async function renderState() {
+    const lines = [];
+    lines.push(`href: ${location.href}`);
+    lines.push(`protocol: ${location.protocol}; secureContext: ${window.isSecureContext}`);
+    lines.push(`navigator.onLine: ${navigator.onLine}`);
+    lines.push(`crossOriginIsolated: ${window.crossOriginIsolated}`);
+    lines.push(`SharedArrayBuffer: ${typeof SharedArrayBuffer}; Atomics.wait: ${typeof Atomics.wait}`);
+    lines.push(`userAgent: ${navigator.userAgent}`);
+    lines.push(`platform: ${navigator.platform}`);
+    if (navigator.userAgentData && navigator.userAgentData.platform) {
+      lines.push(`userAgentData.platform: ${navigator.userAgentData.platform}`);
+    }
+
+    const navEntry = performance.getEntriesByType("navigation")[0];
+    lines.push(`navigation.responseHeaders: ${navEntry && navEntry.responseHeaders ? JSON.stringify(navEntry.responseHeaders) : "(not exposed by this browser)"}`);
+    if (lastHeaderInspection) {
+      lines.push(`isolation header inspection: COOP=${JSON.stringify(lastHeaderInspection.coop)} COEP=${JSON.stringify(lastHeaderInspection.coep)} source=${lastHeaderInspection.source}`);
+    }
+
+    lines.push(`serviceWorker.controller: ${navigator.serviceWorker.controller ? navigator.serviceWorker.controller.scriptURL : "null"}`);
+    if (activeRegistration) {
+      lines.push(`registration.scope: ${activeRegistration.scope}`);
+      lines.push(`registration.active: ${activeRegistration.active ? activeRegistration.active.scriptURL : "none"}`);
+      lines.push(`registration.waiting: ${activeRegistration.waiting ? "yes" : "no"}`);
+    }
+
+    try {
+      const names = (await caches.keys()).filter((name) => name.startsWith(CACHE_PREFIX)).sort();
+      lines.push(`POC caches: ${names.length ? names.join(", ") : "(none)"}`);
+    } catch (error) {
+      lines.push(`POC caches: error: ${String(error && error.message || error)}`);
+    }
+
+    try {
+      const found = lastCacheManifest || await findCacheManifest();
+      if (found) {
+        lines.push(`cache manifest: name=${found.name}; created=${found.manifest.created}; resources=${found.manifest.resources.length}; includePackages=${!!found.manifest.includePackages}; persistence=${found.manifest.persistence}`);
+      } else {
+        lines.push("cache manifest: (none)");
+      }
+    } catch (error) {
+      lines.push(`cache manifest: error: ${String(error && error.message || error)}`);
+    }
+
+    try {
+      lines.push(`storage.persisted(): ${await navigator.storage.persisted()}`);
+    } catch (error) {
+      lines.push(`storage.persisted(): error: ${String(error && error.message || error)}`);
+    }
+    try {
+      const estimate = await navigator.storage.estimate();
+      lines.push(`storage.estimate(): usage=${formatBytes(estimate.usage)} quota=${formatBytes(estimate.quota)}`);
+    } catch (error) {
+      lines.push(`storage.estimate(): error: ${String(error && error.message || error)}`);
+    }
+
+    lines.push(`offline checkpoint armed: ${!!localStorage.getItem(ARM_KEY)}`);
+    lines.push(`offline confirmed: ${localStorage.getItem(CONFIRMED_KEY) || "no"}`);
+    lines.push(`last network probe: ${lastOffline ? `${lastOffline.offline ? "offline" : "online"} (${lastOffline.detail})` : "(not run)"}`);
+    lines.push(`external resource requests observed: ${externalRequests.length ? externalRequests.join(", ") : "none"}`);
+
+    $("state").textContent = lines.join("\n");
+  }
+
+  async function buildReport() {
+    let storage = null;
+    try {
+      storage = {
+        persisted: await navigator.storage.persisted(),
+        estimate: await navigator.storage.estimate()
+      };
+    } catch (error) {
+      storage = { error: String(error && error.message || error) };
+    }
+
+    return {
+      generatedAt: new Date().toISOString(),
+      poc: "offline-poc",
+      location: location.href,
+      secureContext: window.isSecureContext,
+      crossOriginIsolated: window.crossOriginIsolated,
+      userAgent: navigator.userAgent,
+      platform: navigator.platform,
+      onLine: navigator.onLine,
+      tests: TEST_NAMES.map((name, index) => ({
+        number: index + 1,
+        name,
+        result: results[index] || null
+      })),
+      resourceTests: lastResourceRows,
+      cacheManifest: lastCacheManifest,
+      headerInspection: lastHeaderInspection,
+      offlineProbe: lastOffline,
+      externalRequests,
+      storage,
+      serviceWorker: activeRegistration ? {
+        scope: activeRegistration.scope,
+        active: activeRegistration.active ? activeRegistration.active.scriptURL : null,
+        waiting: !!activeRegistration.waiting
+      } : null,
+      setupLog: setupLogLines,
+      stateText: $("state").textContent
+    };
+  }
+
+  function updateOfflineStatus() {
+    const entry = results[10];
+    if (entry && entry.offline === true) {
+      const at = entry.recordedAt || entry.at;
+      $("offlineState").textContent =
+        `Offline relaunch confirmed at ${at}. Checks 11-13 were recorded while the network probe failed.`;
+      return;
+    }
+    const armed = localStorage.getItem(ARM_KEY);
+    if (armed) {
+      $("offlineState").textContent =
+        `Armed at ${armed}. Disconnect Wi-Fi, close this tab, then reopen the same bookmark. ` +
+        "A fresh tab is required; reloading this tab is not accepted as the offline relaunch.";
+      return;
+    }
+    $("offlineState").textContent =
+      "No checkpoint recorded. Run setup, press Prepare offline relaunch, then close the tab and reopen the same bookmark while offline.";
+  }
+
+  async function exportReport() {
+    const report = await buildReport();
+    const text = JSON.stringify(report, null, 2);
+    $("reportOut").textContent = text;
+    const blob = new Blob([text], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `offline-poc-report-${Date.now()}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  async function copyReport() {
+    try {
+      const text = $("reportOut").textContent && $("reportOut").textContent !== "No report generated yet."
+        ? $("reportOut").textContent
+        : JSON.stringify(await buildReport(), null, 2);
+      await navigator.clipboard.writeText(text);
+      $("offlineState").textContent = "Report copied to the clipboard.";
+    } catch (error) {
+      $("offlineState").textContent = `Copy failed: ${String(error && error.message || error)}. Use Export JSON report instead.`;
+    }
+  }
+
+  function resetPoc() {
+    if (!confirm("Delete all POC caches, unregister the POC service worker, and clear stored results?")) return;
+    (async () => {
+      try {
+        const registration = await navigator.serviceWorker.getRegistration("./");
+        if (registration) await registration.unregister();
+      } catch {}
+      try {
+        const names = await caches.keys();
+        await Promise.all(names
+          .filter((name) => name.startsWith(CACHE_PREFIX))
+          .map((name) => caches.delete(name)));
+      } catch {}
+      localStorage.removeItem(RESULTS_KEY);
+      localStorage.removeItem(ARM_KEY);
+      localStorage.removeItem(CONFIRMED_KEY);
+      try { sessionStorage.removeItem(ARM_SESSION_KEY); } catch {}
+      location.reload();
+    })();
+  }
+
+  function onServiceWorkerMessage(event) {
+    const message = event.data || {};
+    if (message.type === "SETUP_PROGRESS") {
+      const pct = message.total ? Math.round((message.done / message.total) * 100) : 0;
+      $("progressBar").style.width = `${Math.max(2, pct)}%`;
+      $("setupStatus").textContent = `${message.detail} (${message.done}/${message.total})`;
+      appendSetupLog(`${message.phase}: ${message.detail}`);
+      return;
+    }
+    if (message.type === "SETUP_DONE") {
+      $("setupBtn").disabled = false;
+      if (message.ok) {
+        $("progressBar").style.width = "100%";
+        const reloadHint = window.crossOriginIsolated
+          ? ""
+          : " Press Reload page once so the service worker can serve the document with COOP/COEP; before that reload, cross-origin isolation is expected to be false.";
+        $("setupStatus").textContent =
+          `Offline-ready: yes${message.reused ? " (existing verified cache reused)" : ""}. ` +
+          `Cache=${message.cacheName}. Persistent storage=${message.persistence}. ` +
+          `${message.resources.length} resources verified.${reloadHint}`;
+        appendSetupLog(`offline-ready; ${message.resources.length} resources verified; persistent storage=${message.persistence}; reused=${!!message.reused}`);
+        loadCacheStatus();
+        renderState();
+        if (navigator.serviceWorker.controller) runResourceTests();
+      } else {
+        $("progressBar").style.width = "0%";
+        $("setupStatus").textContent = `Offline-ready: NO. ${message.error}`;
+        appendSetupLog(`setup failed: ${message.error}`);
+      }
+    }
+  }
+
+  async function setup() {
+    $("setupBtn").disabled = true;
+    setupLogLines = [];
+    appendSetupLog("setup requested");
+
+    try {
+      const registration = await registerServiceWorker();
+      const worker = await getActiveWorker(registration);
+      if (!worker) throw new Error("no active service worker");
+
+      // Request persistence from the document. Chrome exposes the Storage
+      // Manager API in the window context; the service worker may not expose
+      // persist() at all. The result is sent to the worker and stored in the
+      // cache manifest so it is reported honestly either way.
+      let persistence = "not requested";
+      try {
+        const alreadyPersisted = await navigator.storage.persisted();
+        persistence = alreadyPersisted
+          ? "already granted"
+          : ((await navigator.storage.persist()) ? "granted" : "denied");
+      } catch (error) {
+        persistence = `error: ${String(error && error.message || error)}`;
+      }
+      appendSetupLog(`persistent storage: ${persistence}`);
+
+      appendSetupLog(`posting SETUP to ${worker.scriptURL}`);
+      worker.postMessage({
+        type: "SETUP",
+        expectedHashes: EXPECTED_HASHES,
+        includePackages: $("includePackages").checked,
+        force: $("forceRedownload").checked,
+        persistence
+      });
+    } catch (error) {
+      appendSetupLog(`setup failed: ${String(error && error.message || error)}`);
+      $("setupStatus").textContent = `Setup failed: ${String(error && error.message || error)}`;
+      $("setupBtn").disabled = false;
+    }
+  }
+
+  $("setupBtn").addEventListener("click", setup);
+  $("reloadBtn").addEventListener("click", () => location.reload());
+  $("runBtn").addEventListener("click", runVerification);
+  $("resourceBtn").addEventListener("click", runResourceTests);
+  $("exportBtn").addEventListener("click", exportReport);
+  $("copyBtn").addEventListener("click", copyReport);
+  $("resetBtn").addEventListener("click", resetPoc);
+  navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage);
+
+  $("armBtn").addEventListener("click", async () => {
+    const state = await loadCacheStatus();
+    if (!state.ready) {
+      $("offlineState").textContent = "Cannot arm: no complete, verified POC cache. Run setup first.";
+      return;
+    }
+    const now = new Date().toISOString();
+    localStorage.setItem(ARM_KEY, now);
+    try { sessionStorage.setItem(ARM_SESSION_KEY, "1"); } catch {}
+    localStorage.removeItem(CONFIRMED_KEY);
+    delete results[10];
+    delete results[11];
+    delete results[12];
+    saveResults();
+    renderResults();
+    updateOfflineStatus();
+  });
+
+  $("confirmBtn").addEventListener("click", async () => {
+    const armed = !!localStorage.getItem(ARM_KEY);
+    const recorded = results[10] && results[10].offline === true;
+    if (!armed && !recorded) {
+      $("offlineState").textContent = "Nothing to confirm. Use Prepare offline relaunch before closing the tab.";
+      return;
+    }
+    const net = await checkOfflineNow();
+    lastOffline = net;
+    if (!net.offline) {
+      $("offlineState").textContent = `Still online: ${net.detail}. Disconnect Wi-Fi and reopen the bookmark before confirming.`;
+      return;
+    }
+    localStorage.setItem(CONFIRMED_KEY, new Date().toISOString());
+    localStorage.removeItem(ARM_KEY);
+    try { sessionStorage.removeItem(ARM_SESSION_KEY); } catch {}
+    $("offlineState").textContent = `Offline confirmed at ${new Date().toISOString()}: ${net.detail}. Re-running all checks.`;
+    await runVerification();
+  });
+
+  $("clearBtn").addEventListener("click", () => {
+    localStorage.removeItem(ARM_KEY);
+    localStorage.removeItem(CONFIRMED_KEY);
+    localStorage.removeItem(RESULTS_KEY);
+    results = {};
+    renderResults();
+    $("offlineState").textContent = "Offline results cleared. Arm the checkpoint again for a new proof.";
+    runVerification();
+  });
+
+  (async function init() {
+    renderResults();
+    renderResourceResults([]);
+
+    try {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          try {
+            const url = new URL(entry.name);
+            if ((url.protocol === "http:" || url.protocol === "https:") && url.origin !== location.origin) {
+              externalRequests.push(entry.name);
+            }
+          } catch {}
+        }
+      }).observe({ type: "resource", buffered: true });
+    } catch {}
+
+    if (!("serviceWorker" in navigator)) {
+      $("swSupport").textContent = "Service Worker API unavailable. HTTPS or a supported browser is required.";
+      return;
+    }
+
+    $("swSupport").textContent = "Service Worker API available. Register over HTTPS (or localhost), then reload once for control.";
+    try {
+      await registerServiceWorker();
+    } catch (error) {
+      appendSetupLog(`registration failed: ${String(error && error.message || error)}`);
+      $("setupStatus").textContent = `Registration failed: ${String(error && error.message || error)}`;
+    }
+
+    $("setupBtn").disabled = false;
+    await loadCacheStatus();
+    updateOfflineStatus();
+    await renderState();
+    await runVerification();
+  })();
+  </script>
+</body>
+</html>

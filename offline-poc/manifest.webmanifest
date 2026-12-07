@@ -1,0 +1,10 @@
+{
+  "name": "EaglerRock Chromebook Offline POC",
+  "short_name": "ER Offline POC",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#101418",
+  "theme_color": "#101418",
+  "description": "Isolated service-worker and cross-origin isolation proof of concept. Not the production game."
+}
