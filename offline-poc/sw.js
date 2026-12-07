@@ -22,16 +22,16 @@ const CORE_RESOURCES = [
 
 // Optional real game packages. These are intentionally NOT committed to Git.
 // They are only fetched when the POC page explicitly asks for them, and only
-// when they are hosted on this same origin.
+// when they are hosted at the repository root on this same origin.
 const GAME_PACKAGES = [
   {
-    path: "./cronus.pak",
+    path: "../cronus.pak",
     type: "application/octet-stream",
     size: 142947990,
     sha256: "f4baa76775b8b3d89313eb217530d49522227155e3cc674a9c16ef3cd4b430ce"
   },
   {
-    path: "./cronus-extra.pak",
+    path: "../cronus-extra.pak",
     type: "application/octet-stream",
     size: 79242402,
     sha256: "880faeedc6e56eaf9c4b7256099bba69a4b1bf6890b7e217df250dcdd6676482"
