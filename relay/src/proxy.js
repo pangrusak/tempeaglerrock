@@ -29,6 +29,7 @@ export function attachProxy(client, {lookup, WebSocketImpl = WebSocket, allowedH
       try {
         setup = JSON.parse(bytes.toString('utf8'));
         const destination = await validateDestination(setup?.url, lookup, allowedHosts);
+        if (client.readyState !== client.OPEN) return;
         upstream = new WebSocketImpl(destination.url, {
           headers: sanitizeHeaders(setup?.headers),
           lookup: pinnedLookup(destination.address, destination.family)
