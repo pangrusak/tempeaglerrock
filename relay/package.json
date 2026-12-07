@@ -1,0 +1,8 @@
+{
+  "name": "cronus-network-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test", "start": "node src/server.js"},
+  "engines": {"node": ">=20"},
+  "dependencies": {"ws": "^8.18.0"}
+}
