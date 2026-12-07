@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {once} from 'node:events';
+import {on, once} from 'node:events';
 import {WebSocket, WebSocketServer} from 'ws';
 import {attachProxy} from '../src/proxy.js';
 import {limits} from '../src/policy.js';
@@ -61,7 +61,7 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   });
 
   await once(client, 'open');
-  const clientMessages = client[Symbol.asyncIterator]();
+  const clientMessages = on(client, 'message');
   client.send(JSON.stringify({
     url: 'wss://allowed.example/socket?session=test',
     headers: {Authorization: 'Bearer test'}
@@ -77,7 +77,7 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   assert.deepEqual(binaryFrame[0], Buffer.from([0, 1, 255]));
   assert.equal(binaryFrame[1], true);
 
-  const upstreamMessages = upstreamSocket[Symbol.asyncIterator]();
+  const upstreamMessages = on(upstreamSocket, 'message');
   client.send('client-text');
   const [receivedText, receivedTextIsBinary] = (await upstreamMessages.next()).value;
   assert.equal(receivedText.toString(), 'client-text');
