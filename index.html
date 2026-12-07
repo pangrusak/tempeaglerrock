@@ -2338,6 +2338,7 @@ var Module = (() => {
     const DIR = "/tmp/cronus-import";
     const MAX_ARCHIVE = 512 * 1024 * 1024; // 512 MiB safety cap
     const MAX_ENTRY = 256 * 1024 * 1024;   // 256 MiB per entry safety cap
+    const MAX_ENTRIES = 100000;            // Bound central-directory parsing work
     const waiting = [];
     let ready = false, chain = Promise.resolve(), hideTimer = 0;
     const hint = document.getElementById("drop");
@@ -2370,79 +2371,109 @@ var Module = (() => {
         if (readU32(view, i) === 0x06054b50) { eocd = i; break; }
       }
       if (eocd < 0) throw new Error("archive is missing its ZIP directory (corrupted or not a ZIP)");
+      if (readU16(view, eocd + 4) !== 0 || readU16(view, eocd + 6) !== 0) {
+        throw new Error("multi-disk ZIP archives are not supported");
+      }
+      const commentLen = readU16(view, eocd + 20);
+      if (eocd + 22 + commentLen !== size) throw new Error("archive end record/comment length is inconsistent");
+      let entriesOnDisk = readU16(view, eocd + 8);
       let count = readU16(view, eocd + 10);
       let cdSize = readU32(view, eocd + 12);
       let cdOff = readU32(view, eocd + 16);
       // ZIP64: central dir values may be 0xFFFF/0xFFFFFFFF with a ZIP64 EOCD locator/record.
       const needsZip64 = count === 0xFFFF || cdSize === 0xFFFFFFFF || cdOff === 0xFFFFFFFF;
+      let directoryLimit = eocd;
       if (needsZip64) {
         // Locate ZIP64 EOCD locator (signature 0x07064b50) just before EOCD.
         const loc = eocd - 20;
         if (loc < 0 || readU32(view, loc) !== 0x07064b50) {
           throw new Error("archive uses ZIP64 but its ZIP64 directory locator is missing or unsupported");
         }
+        if (readU32(view, loc + 4) !== 0) throw new Error("multi-disk ZIP64 archives are not supported");
         const zip64Off = readU64(view, loc + 8);
-        if (zip64Off + 56 > size || readU32(view, zip64Off) !== 0x06064b50) {
+        if (zip64Off + 56 > loc || readU32(view, zip64Off) !== 0x06064b50) {
           throw new Error("archive ZIP64 directory is missing or damaged");
         }
+        const zip64RecordSize = readU64(view, zip64Off + 4);
+        if (zip64RecordSize < 44 || zip64Off + 12 + zip64RecordSize > loc) {
+          throw new Error("archive ZIP64 directory record has an invalid size");
+        }
+        if (readU32(view, zip64Off + 16) !== 0 || readU32(view, zip64Off + 20) !== 0) {
+          throw new Error("multi-disk ZIP64 archives are not supported");
+        }
+        entriesOnDisk = readU64(view, zip64Off + 24);
         count = readU64(view, zip64Off + 32);
         cdSize = readU64(view, zip64Off + 40);
         cdOff = readU64(view, zip64Off + 48);
+        directoryLimit = zip64Off;
+      } else if (entriesOnDisk !== count) {
+        throw new Error("archive has inconsistent central-directory entry counts");
       }
-      if (cdOff + cdSize > size) throw new Error("archive directory points outside the file");
+      if (count > MAX_ENTRIES) throw new Error(`archive contains too many entries (${count}); limit is ${MAX_ENTRIES}`);
+      const cdEnd = cdOff + cdSize;
+      if (!Number.isSafeInteger(cdEnd) || cdEnd > directoryLimit || cdEnd > size) {
+        throw new Error("archive directory points outside its allowed region");
+      }
       const entries = [];
       let at = cdOff;
       for (let i = 0; i < count; i++) {
-        if (at + 46 > size || readU32(view, at) !== 0x02014b50) throw new Error("archive directory is damaged");
+        if (at + 46 > cdEnd || readU32(view, at) !== 0x02014b50) throw new Error("archive directory is damaged");
         const method = readU16(view, at + 10);
         const compSize = readU32(view, at + 20);
         const uncompSize = readU32(view, at + 24);
-        const nameLen = readU16(view, at + 28), extraLen = readU16(view, at + 30), commentLen = readU16(view, at + 32);
+        const nameLen = readU16(view, at + 28), extraLen = readU16(view, at + 30), entryCommentLen = readU16(view, at + 32);
         let lfhOff = readU32(view, at + 42);
         const nameStart = at + 46;
         const nameEnd = nameStart + nameLen;
-        if (nameEnd > size) throw new Error("archive directory is damaged");
+        const extraStart = nameEnd;
+        const extraEnd = extraStart + extraLen;
+        const entryEnd = extraEnd + entryCommentLen;
+        if (entryEnd > cdEnd) throw new Error("archive directory entry exceeds the declared directory size");
         const name = new TextDecoder().decode(bytes.subarray(nameStart, nameEnd)).replace(/\\/g, "/");
         if (name.startsWith("/") || /^[A-Za-z]:/.test(name) || name.split("/").includes("..")) {
           throw new Error(`archive contains an unsafe path: ${name}`);
         }
         // Basic ZIP64 per-entry field parsing (sizes/offset 0xFFFFFFFF)
         let actualComp = compSize, actualUncomp = uncompSize, actualLfh = lfhOff;
-        const extraStart = nameEnd;
-        const extraEnd = extraStart + extraLen;
-        if (extraEnd > size) throw new Error("archive directory is damaged");
         if (compSize === 0xFFFFFFFF || uncompSize === 0xFFFFFFFF || lfhOff === 0xFFFFFFFF) {
-          let p = extraStart;
-          while (p + 4 <= extraEnd) {
+          let p = extraStart, zip64Found = false;
+          while (p < extraEnd) {
+            if (p + 4 > extraEnd) throw new Error(`archive extra field is truncated: ${name}`);
             const id = readU16(view, p), sz = readU16(view, p + 2); p += 4;
-            if (p + sz > extraEnd) break;
+            if (p + sz > extraEnd) throw new Error(`archive extra field exceeds its bounds: ${name}`);
             if (id === 0x0001) {
-              let q = p;
-              if (uncompSize === 0xFFFFFFFF) { actualUncomp = readU64(view, q); q += 8; }
-              if (compSize === 0xFFFFFFFF) { actualComp = readU64(view, q); q += 8; }
-              if (lfhOff === 0xFFFFFFFF) { actualLfh = readU64(view, q); q += 8; }
+              zip64Found = true;
+              let q = p, qEnd = p + sz;
+              const take64 = () => {
+                if (q + 8 > qEnd) throw new Error(`archive ZIP64 entry metadata is truncated: ${name}`);
+                const value = readU64(view, q); q += 8; return value;
+              };
+              if (uncompSize === 0xFFFFFFFF) actualUncomp = take64();
+              if (compSize === 0xFFFFFFFF) actualComp = take64();
+              if (lfhOff === 0xFFFFFFFF) actualLfh = take64();
             }
             p += sz;
           }
+          if (!zip64Found) throw new Error(`archive ZIP64 entry metadata is missing: ${name}`);
         }
         if (actualUncomp > MAX_ENTRY) throw new Error(`archive entry is too large to process safely: ${name}`);
-        if (actualComp > size || actualLfh > size) throw new Error(`archive entry points outside the file: ${name}`);
+        if (actualComp > size || actualLfh >= cdOff) throw new Error(`archive entry points outside the file: ${name}`);
         // Validate local file header exists and name matches (basic integrity check).
-        if (actualLfh + 30 > size || readU32(view, actualLfh) !== 0x04034b50) {
+        if (actualLfh + 30 > cdOff || readU32(view, actualLfh) !== 0x04034b50) {
           throw new Error(`archive entry header is missing or damaged: ${name}`);
         }
         const lfhNameLen = readU16(view, actualLfh + 26);
         const lfhExtraLen = readU16(view, actualLfh + 28);
         const lfhNameStart = actualLfh + 30;
         const lfhNameEnd = lfhNameStart + lfhNameLen;
-        if (lfhNameEnd > size) throw new Error(`archive entry header is damaged: ${name}`);
+        if (lfhNameEnd + lfhExtraLen > cdOff) throw new Error(`archive entry header is damaged: ${name}`);
         const lfhName = new TextDecoder().decode(bytes.subarray(lfhNameStart, lfhNameEnd)).replace(/\\/g, "/");
         if (lfhName !== name) throw new Error(`archive entry name mismatch: ${name}`);
         const dataStart = lfhNameEnd + lfhExtraLen;
         const dataEnd = dataStart + actualComp;
-        if (dataEnd > size) throw new Error(`archive entry data is outside the file: ${name}`);
+        if (dataEnd > cdOff) throw new Error(`archive entry data overlaps the central directory: ${name}`);
         entries.push({ name, method, compSize: actualComp, uncompSize: actualUncomp, dataStart, dataEnd });
-        at = nameEnd + extraLen + commentLen;
+        at = entryEnd;
       }
       const manifests = entries.filter((e) => /(^|\/)manifest\.json$/i.test(e.name));
       const nestedPacks = entries.filter((e) => /\.(mcpack|mcworld|mctemplate)$/i.test(e.name));
