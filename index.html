@@ -98,14 +98,29 @@ pre.shown { display: block; }
 #loading-steps .took { color: #666; }
 #loading-log { height: 108px; overflow: hidden; color: #5c5c5c; border-top: 1px solid #333; padding-top: 6px; }
 #loading-log div { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#loading-diag-toggle { margin-top: 10px; padding: 6px 10px; font: 12px/1.2 system-ui, sans-serif; color: #ddd; background: rgba(255,255,255,0.06); border: 1px solid #555; border-radius: 6px; cursor: pointer; align-self: flex-start; }
+#loading-diag-toggle:hover, #loading-diag-toggle:focus-visible { background: rgba(255,255,255,0.12); outline: 2px solid #fff; outline-offset: 1px; }
+#loading-diag { margin-top: 8px; padding: 8px 10px; font: 12px/1.45 system-ui, sans-serif; color: #cfcfcf; background: rgba(0,0,0,0.25); border: 1px solid #444; border-radius: 6px; max-height: 28vh; overflow: auto; }
+#loading-diag table { width: 100%; border-collapse: collapse; }
+#loading-diag td { padding: 2px 0; vertical-align: top; }
+#loading-diag td:last-child { text-align: right; color: #fff; padding-left: 10px; white-space: nowrap; }
+#loading-diag .warn { color: #ffcf7a; }
+#loading-diag .ok { color: #9be28a; }
+#loading.final { background: transparent; pointer-events: none; justify-content: flex-end; align-items: flex-start; padding: 12px 12px 44px 12px; }
+#loading.final > :not(#loading-diag):not(#loading-diag-toggle) { display: none !important; }
+#loading.final #loading-diag, #loading.final #loading-diag-toggle { pointer-events: auto; max-width: min(420px, calc(100vw - 24px)); box-shadow: 0 2px 10px rgba(0,0,0,.35); }
+#loading.final #loading-diag { background: rgba(20,20,20,.94); }
 @media (max-height: 560px) { #loading-log { display: none; } }
+@media (max-width: 560px) { #loading-diag { font-size: 11px; max-height: 24vh; } #loading-diag-toggle { font-size: 11px; } }
 @media (max-height: 400px) { #loading-steps { display: none; } }
 @keyframes cronus-loading { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 </style>
 </head><body><canvas id="screen"></canvas>
 <div id="loading"><div class="bar"><i></i></div><div id="loading-text">Loading</div><div id="loading-sub"></div>
 <ol id="loading-steps"></ol><div id="loading-log"></div>
-<div id="loading-hint" class="hint" hidden="">The first start takes the longest, more so on slower computers.</div></div>
+<div id="loading-hint" class="hint" hidden="">The first start takes the longest, more so on slower computers.</div>
+<button id="loading-diag-toggle" type="button" aria-expanded="false">Show startup details</button>
+<div id="loading-diag" hidden></div></div>
 <pre id="out"></pre>
 <div id="notice" hidden=""><span id="notice-text"></span><button id="notice-action"></button><button id="notice-close" class="plain">Close</button></div>
 <div id="drop" hidden="">Drop to import</div>
@@ -910,7 +925,7 @@ function cronusCompiler() {
       } catch (err) {
         console.error(`[single] compiling ${item.url}: ${err}`);
       }
-      self.postMessage({ url: item.url, module, cache });
+      self.postMessage({ url: item.url, module, cache, idbDisabled, cacheEnabled });
       if (module && cacheEnabled && cache === 'compiled' && item.key) idbPut(item.key, { module, version, url: item.url, savedAt: Date.now() });
       if (!(++compiled % 4)) {
         const held = [];
@@ -1259,6 +1274,8 @@ window.cronusProgram = (async () => {
       compiling.onmessage = (e) => {
         const data = e.data || {};
         if (!bootMetrics.marks.wasm_compile_first_result) markBoot('wasm_compile_first_result');
+        if (data.idbDisabled) bootMetrics.notes.wasmIdbUnavailable = true;
+        if (data.cacheEnabled === false && data.cache !== 'mem') bootMetrics.notes.wasmCacheDisabled = true;
         if (data.cache === 'idb') bootMetrics.counts.wasmCacheHit++;
         else if (data.cache === 'compiled') bootMetrics.counts.wasmCacheMiss++;
         else if (data.cache === 'mem') bootMetrics.counts.wasmMemHit = (bootMetrics.counts.wasmMemHit || 0) + 1;
@@ -1528,8 +1545,46 @@ var Module = (() => {
     const box = document.getElementById("loading"), text = document.getElementById("loading-text"),
       hint = document.getElementById("loading-hint"), sub = document.getElementById("loading-sub"),
       list = document.getElementById("loading-steps"), bar = box.querySelector(".bar"), fill = bar.firstChild;
+    const diagToggle = document.getElementById("loading-diag-toggle"), diag = document.getElementById("loading-diag");
     const tail = Array.from({ length: 6 }, () => document.getElementById("loading-log").appendChild(
       document.createElement("div")));
+    const msText = (v) => (v === null || v === undefined || !Number.isFinite(v)) ? "—" : `${Math.round(v)} ms`;
+    const setDiag = (open) => { if (!diag || !diagToggle) return; diag.hidden = !open; diagToggle.textContent = open ? "Hide startup details" : "Show startup details"; diagToggle.setAttribute("aria-expanded", String(open)); };
+    if (diagToggle) diagToggle.onclick = () => setDiag(diag.hidden);
+    const renderDiagnostics = (final) => {
+      if (!diag) return;
+      const m = self.__cronusBootMetrics;
+      if (!m) { diag.textContent = "Startup metrics not available yet."; return; }
+      const marks = m.marks || {};
+      const counts = m.counts || {};
+      const cache = m.cache || {};
+      const notes = m.notes || {};
+      const now = performance.now();
+      const dt = (a, b) => (marks[a] != null && marks[b] != null) ? (marks[b] - marks[a]) : null;
+      const pkgLookup = dt('package_lookup_start','package_lookup_end');
+      const pkgBlob = dt('package_blob_start','package_blob_end');
+      const indexMs = (marks.index_build_ms != null) ? marks.index_build_ms : dt('package_ready','index_ready');
+      const compileMs = marks.wasm_compile_start != null ? ((marks.wasm_compile_idle || marks.menu_ready || (final ? now : null)) != null ? ((marks.wasm_compile_idle || marks.menu_ready || now) - marks.wasm_compile_start) : null) : null;
+      const totalMs = marks.menu_ready != null ? (marks.menu_ready - marks.script_start) : (final ? (now - (marks.script_start || now)) : null);
+      const warmCold = cache.main === 'hit' ? 'Warm (cache hit)' : cache.main === 'miss' ? 'Cold (cache miss/downloaded)' : (cache.main || 'unknown');
+      const idbStatus = notes.wasmCacheDisabled ? 'Disabled (wasmcache=0)' : (notes.wasmIdbUnavailable ? 'Unavailable (falling back to compile)' : 'Available');
+      const coldModules = counts.wasmModulesSeen || counts.coldModulesLoaded || 0;
+      const rows = [
+        ['Package cache', warmCold],
+        ['Package lookup', msText(pkgLookup)],
+        ['Package blob creation/read', msText(pkgBlob)],
+        ['Asset indexing', msText(indexMs)],
+        ['Cold WASM modules loaded (log)', String(coldModules || (self.__cronusLoadingModules || 0))],
+        ['WASM compile path modules', String(counts.wasmCompiled || 0)],
+        ['From IndexedDB cache', String(counts.wasmCacheHit || 0)],
+        ['From in-memory cache', String(counts.wasmMemHit || 0)],
+        ['Compiled from scratch', String(counts.wasmCacheMiss || 0)],
+        ['WASM IDB cache', idbStatus],
+        ['Total to main menu', totalMs != null ? msText(totalMs) : (final ? msText(now - (marks.script_start || now)) : 'pending')],
+      ];
+      diag.innerHTML = '<table>' + rows.map(([k,v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('') + '</table>' +
+        `<div class="${(counts.wasmCacheHit||0) > 0 ? 'ok' : 'warn'}" style="margin-top:6px">${(counts.wasmCacheHit||0) > 0 ? 'IndexedDB compiled-module cache hits detected.' : 'No IndexedDB compiled-module cache hits detected (cold/disabled/unavailable).'}</div>`;
+    };
     const count = (n) => Number(n).toLocaleString("en-US");
     const BOOT = [
       [/^\[rt\] loaded in \d+ ms, (\d+) translated/, (m) => `${count(m[1])} functions`,
@@ -1561,6 +1616,8 @@ var Module = (() => {
       sub.textContent = `${secs(now - t0)}${modules ? `, ${count(modules)} code modules loaded` : ""}`;
       bar.classList.toggle("known", frac !== null);
       fill.style.width = frac === null ? "" : `${Math.round(Math.min(1, Math.max(0, frac)) * 100)}%`;
+      try { if (self.__cronusBootMetrics) self.__cronusBootMetrics.counts.coldModulesLoaded = modules; } catch {}
+      renderDiagnostics(false);
       if (!current) return;
       current.mark.textContent = SPIN[spin++ % SPIN.length];
       current.took.textContent = secs(now - current.at);
@@ -1638,9 +1695,19 @@ var Module = (() => {
       return true;
     };
     const ready = () => {
-      if (box.hidden) return;
+      if (box.hidden || box.classList.contains('final')) return;
       finish();
-      hide();
+      try {
+        if (self.__cronusBootMetrics && !self.__cronusBootMetrics.marks.menu_ready) self.__cronusBootMetrics.marks.menu_ready = performance.now();
+      } catch {}
+      renderDiagnostics(true);
+      clearTimeout(hintTimer);
+      clearTimeout(cap);
+      clearInterval(ticker);
+      ticker = 0;
+      box.classList.add('final');
+      box.hidden = false;
+      setDiag(true);
       log(`[page] menu ready after ${ms()} ms`);
     };
     const limit = (wait) => {
