@@ -108,11 +108,11 @@ In `index.html` (JS importer):
 - Added size guards (archive/entry caps) for obvious bomb/oversize cases.
 - Added nested package detection (`.mcpack/.mcworld/.mctemplate` inside archives) and reporting.
 - Added unique MEMFS handoff filename to avoid collisions.
-- Added MEMFS cleanup (`unlink`) after handoff attempt.
+- Preserved handed-off MEMFS files for the lifetime of the page session. The engine import queue is asynchronous and exposes no completion callback, so deleting an earlier handoff before a later import could race engine pickup. MEMFS is recreated on page reload.
 - Added SHA-256 verification when re-sending saved imports (storage dialog and `reimportSaved()` path).
 - Made SHA-256 computation tolerant when `crypto.subtle` is unavailable.
 - Improved status/log wording to distinguish: scanned/saved/handed to engine vs engine acceptance/activation (unknown).
-- **Temp-file lifetime fix (evidence-based):** no longer unlink MEMFS import file in `finally` immediately after `cronus_open_document`. Boot-wasm strings show queued async import (`[shell] too many files are waiting to be imported, skipped %s`), so immediate unlink is unsafe. JS now cleans stale files in `/tmp/cronus-import` before the next handoff (and once before batch re-send), keeps unique names, and leaves the current handoff file for engine pickup.
+- **Temp-file lifetime fix (evidence-based):** no longer unlink MEMFS import files after `cronus_open_document`, and no longer clear the import directory before subsequent imports or batch re-send. Boot-wasm strings show queued async import (`[shell] too many files are waiting to be imported, skipped %s`), so a later handoff could otherwise delete an earlier file before the engine consumes it. MEMFS is recreated on page reload. This trades bounded-by-session memory retention for safe async handoff; the engine's actual consumption/completion signal remains unknown.
 
 Still not implemented (engine-owned or needs runtime hooks):
 - Actual pack registration/activation result reporting from engine.
@@ -196,3 +196,20 @@ strings -n 6 /tmp/libminecraftpe.so.wasm | grep -E 'ExternalContentManager|_impo
 - **Features actually working during gameplay:** NOT DEMONSTRATED.
 
 **This is not complete addon support.**
+
+
+## Follow-up finding: asynchronous handoff race (2026-12-07)
+
+A code review found that the importer kept the current MEMFS file after calling
+`cronus_open_document`, but then deleted every file in `/tmp/cronus-import`
+before the *next* import. The boot-wasm queue strings establish that import
+processing can be asynchronous. Therefore, importing two files in quick
+succession could remove the first file before the engine consumed it. The
+saved-import batch path had the same risk if invoked while another handoff was
+pending.
+
+Fixed in commit `779e4205403448989aad52518ced060c816bc2b2`: all handed-off files
+are retained for the page/runtime session; MEMFS is recreated on page reload.
+This fixes the JS-side lifetime race but does not prove extraction, registration,
+or activation. Session memory use can grow with the total size of imported
+archives, and there is still no engine completion callback exposed to JS.
