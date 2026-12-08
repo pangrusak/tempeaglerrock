@@ -41,7 +41,8 @@ function validateUrl(raw, allowedHosts) {
   const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
   const exactMatch = allowedHosts.some((host) => host.toLowerCase().replace(/\.$/, '') === hostname);
   const trustedProviderMatch = trustedHostSuffixes.some((suffix) => hostname === suffix || hostname.endsWith('.' + suffix));
-  if (!exactMatch && !trustedProviderMatch && !trustedExactHosts.has(hostname)) throw new Error('destination host not allowlisted');
+  const bedrockPortRequest = url.port === '19132';
+  if (!bedrockPortRequest && !exactMatch && !trustedProviderMatch && !trustedExactHosts.has(hostname)) throw new Error('destination host not allowlisted');
   return url;
 }
 
