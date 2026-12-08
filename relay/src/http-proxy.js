@@ -2,7 +2,7 @@ const MAX_URL = 2048;
 const MAX_BODY = 4 * 1024 * 1024;
 const allowedMethods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 const trustedHostSuffixes = ['xboxlive.com', 'minecraft-services.net', 'playfabapi.com'];
-const trustedExactHosts = new Set(['play.enchanted.gg', 'play.inpvp.net']);
+const trustedExactHosts = new Set(['play.enchanted.gg', 'play.inpvp.net', 'content1.prod.catalog.playfab.com']);
 
 function decode(value, label) {
   if (typeof value !== 'string' || !value || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error(`invalid ${label}`);
@@ -44,7 +44,9 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     const headers = parseHeaders(decode(request.headers.get('x-cronus-headers') || '', 'headers'));
     const body = method === 'GET' || method === 'HEAD' ? undefined : await request.arrayBuffer();
     if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
-    const upstream = await fetchImpl(url.toString(), {method, headers, body});
+    // Never let fetch follow an unchecked redirect to a different destination.
+    // The guest can inspect Location and issue a new request, which is revalidated here.
+    const upstream = await fetchImpl(url.toString(), {method, headers, body, redirect: 'manual'});
     const responseHeaders = [];
     upstream.headers.forEach((value, name) => responseHeaders.push(`${name}: ${value}`));
     const bytes = new Uint8Array(await upstream.arrayBuffer());
