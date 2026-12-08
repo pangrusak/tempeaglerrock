@@ -21,6 +21,7 @@ UDP is fail-closed unless `CRONUS_UDP_ALLOWED_HOSTS` contains exact destination 
 ```sh
 CRONUS_WS_ALLOWED_HOSTS=play.example.net \
 CRONUS_UDP_ALLOWED_HOSTS=play.example.net \
+CRONUS_UDP_ALLOWED_PORTS=19132,19133 \
 CRONUS_ALLOWED_ORIGINS=https://your-game-host.example \
 CRONUS_RATE_MAX=60 \
 CRONUS_RATE_WINDOW_MS=60000 \
