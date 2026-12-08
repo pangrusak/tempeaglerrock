@@ -31,7 +31,8 @@ export function attachProxy(client, {
     if (client.readyState !== client.OPEN) return;
     upstream = new WebSocketImpl(target.url, {
       headers: sanitizeHeaders(headers),
-      lookup: pinnedLookup(target.address, target.family)
+      lookup: pinnedLookup(target.address, target.family),
+      followRedirects: false
     });
     configured = true;
     upstream.on('open', () => {
