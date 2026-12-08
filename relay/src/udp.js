@@ -1,0 +1,177 @@
+import dgram from 'node:dgram';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+
+const MAX_HOST_LENGTH = 253;
+const MAX_DATAGRAM_BYTES = 1492;
+const MAX_QUEUE_FRAMES = 128;
+const MAX_QUEUE_BYTES = 256 * 1024;
+const CONNECT_TIMEOUT_MS = 10000;
+const IDLE_TIMEOUT_MS = 120000;
+const RATE_WINDOW_MS = 1000;
+const MAX_PACKETS_PER_WINDOW = 256;
+const MAX_BYTES_PER_WINDOW = 256 * 1024;
+
+function normalizeHost(value) {
+  return String(value).toLowerCase().replace(/\.$/, '');
+}
+
+function validHostname(value) {
+  if (typeof value !== 'string' || value.length < 1 || value.length > MAX_HOST_LENGTH) return false;
+  if (net.isIPv4(value)) return true;
+  if (net.isIP(value) !== 0 || /[^a-zA-Z0-9.-]/.test(value)) return false;
+  return value.split('.').every(label =>
+    label.length >= 1 && label.length <= 63 &&
+    /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(label)
+  );
+}
+
+function isPublicIPv4(address) {
+  if (!net.isIPv4(address)) return false;
+  const [a, b, c] = address.split('.').map(Number);
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && (b === 0 || b === 168 || (b === 88 && c === 99))) return false;
+  if (a === 198 && (b === 18 || b === 19 || b === 51)) return false;
+  if (a === 203 && b === 0 && c === 113) return false;
+  return true;
+}
+
+export async function resolveUdpTarget({host, port}, lookup = dns.lookup) {
+  if (!validHostname(host) || Number(port) !== 19132) {
+    throw new Error('UDP destination must be a hostname on port 19132');
+  }
+  const hostname = normalizeHost(host);
+  const records = net.isIPv4(hostname)
+    ? [{address: hostname, family: 4}]
+    : await lookup(hostname, {all: true, verbatim: true});
+  const ipv4 = records.filter(record => record?.family === 4 && net.isIPv4(record.address));
+  if (!ipv4.length || ipv4.some(record => !isPublicIPv4(record.address))) {
+    throw new Error('UDP destination must resolve only to public IPv4 addresses');
+  }
+  return {host: hostname, address: ipv4[0].address, port: 19132};
+}
+
+export function attachUdpProxy(client, {
+  destination,
+  lookup = dns.lookup,
+  createSocket = dgram.createSocket,
+  connectTimeoutMs = CONNECT_TIMEOUT_MS,
+  idleTimeoutMs = IDLE_TIMEOUT_MS
+} = {}) {
+  let socket;
+  let configured = false;
+  let configuring = false;
+  let closed = false;
+  let idleTimer;
+  let connectTimer;
+  let queuedBytes = 0;
+  const queue = [];
+  let rateWindowStarted = Date.now();
+  let ratePackets = 0;
+  let rateBytes = 0;
+
+  const clearTimers = () => {
+    clearTimeout(connectTimer);
+    clearTimeout(idleTimer);
+  };
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    clearTimers();
+    if (socket) {
+      try { socket.close(); } catch {}
+      socket = undefined;
+    }
+  };
+  const fail = (code = 1008, reason = 'UDP relay closed') => {
+    cleanup();
+    if (client.readyState === client.OPEN) client.close(code, reason);
+  };
+  const touch = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => fail(1001, 'idle timeout'), idleTimeoutMs);
+    idleTimer.unref?.();
+  };
+
+  const sendDatagram = bytes => {
+    if (bytes.length > MAX_DATAGRAM_BYTES) return fail(1009, 'datagram too large');
+    const now = Date.now();
+    if (now - rateWindowStarted >= RATE_WINDOW_MS) {
+      rateWindowStarted = now;
+      ratePackets = 0;
+      rateBytes = 0;
+    }
+    ratePackets++;
+    rateBytes += bytes.length;
+    if (ratePackets > MAX_PACKETS_PER_WINDOW || rateBytes > MAX_BYTES_PER_WINDOW) {
+      return fail(1008, 'UDP rate limit exceeded');
+    }
+    socket.send(bytes, error => {
+      if (error) fail(1011, 'UDP send failed');
+    });
+    touch();
+  };
+
+  const configure = async target => {
+    const resolved = await resolveUdpTarget(target, lookup);
+    if (closed || client.readyState !== client.OPEN) return;
+    socket = createSocket('udp4');
+    socket.on('error', () => fail(1011, 'UDP socket failure'));
+    socket.on('message', message => {
+      if (closed || client.readyState !== client.OPEN) return;
+      touch();
+      client.send(message, {binary: true});
+    });
+    socket.connect(resolved.port, resolved.address, () => {
+      if (closed) return;
+      configured = true;
+      clearTimeout(connectTimer);
+      touch();
+      for (const bytes of queue.splice(0)) sendDatagram(bytes);
+      queuedBytes = 0;
+    });
+  };
+
+  connectTimer = setTimeout(() => fail(1008, 'UDP setup timeout'), connectTimeoutMs);
+  connectTimer.unref?.();
+
+  client.on('message', (data, isBinary) => {
+    if (closed) return;
+    const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    if (!configured && !configuring) {
+      if (isBinary || bytes.length > 4096) return fail(1008, 'expected UDP setup JSON');
+      configuring = true;
+      let target = destination;
+      try {
+        if (!target) target = JSON.parse(bytes.toString('utf8'));
+        if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('invalid setup');
+      } catch {
+        return fail(1008, 'invalid UDP setup');
+      }
+      configure(target).catch(() => fail(1008, 'invalid UDP destination'));
+      return;
+    }
+    if (!isBinary) return fail(1008, 'UDP datagrams must be binary');
+    if (bytes.length > MAX_DATAGRAM_BYTES) return fail(1009, 'datagram too large');
+    if (!configured) {
+      if (queue.length >= MAX_QUEUE_FRAMES || queuedBytes + bytes.length > MAX_QUEUE_BYTES) {
+        return fail(1013, 'UDP setup queue full');
+      }
+      queue.push(Buffer.from(bytes));
+      queuedBytes += bytes.length;
+      return;
+    }
+    sendDatagram(bytes);
+  });
+
+  client.on('close', cleanup);
+  client.on('error', cleanup);
+
+  if (destination) {
+    configuring = true;
+    configure(destination).catch(() => fail(1008, 'invalid UDP destination'));
+  }
+}
