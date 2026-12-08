@@ -27,7 +27,7 @@ CRONUS_RATE_WINDOW_MS=60000 \
 npm start
 ```
 
-`CRONUS_ALLOWED_ORIGINS` is optional; when empty, origin is not enforced (useful for non-browser clients). When set, only listed origins may upgrade. Existing HTTP and WS routes remain intact.
+`CRONUS_ALLOWED_ORIGINS` defaults to `https://eaglerrock.vercel.app`; only listed origins may use WebSocket upgrades or the HTTP CORS route. Existing HTTP and WS routes remain intact.
 
 ## Run and test
 
