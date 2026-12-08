@@ -1,18 +1,33 @@
-# Cronus WebSocket relay
+﻿# Cronus WebSocket/UDP relay
 
-This is a standalone persistent service for the confirmed Cronus WebSocket ABI. A client connects to `/__cronus/ws`, sends one UTF-8 JSON setup message `{ "url": "wss://...", "headers": { ... } }`, then sends text or binary frames. The relay forwards frames in both directions and mirrors upstream close lifecycle.
+This is a standalone persistent relay for the confirmed Cronus WebSocket ABI and a minimal UDP datagram ABI.
+
+## WebSocket (`/__cronus/ws`)
+
+Client connects to `/__cronus/ws`, sends one UTF-8 JSON setup message `{ "url": "wss://...", "headers": { ... } }`, then sends text or binary frames. The relay forwards frames in both directions and mirrors upstream close lifecycle.
+
+WebSocket destination validation is fail-closed unless `CRONUS_WS_ALLOWED_HOSTS` contains exact destination hostnames. Destinations must be `ws:`/`wss:`, no credentials/fragment, allowlisted, and resolve only to public addresses. The selected address is pinned for the upstream connection to prevent DNS rebinding. Request headers are allowlisted and CR/LF/NUL injection is rejected.
+
+## UDP (`/__cronus/udp?host=<hostname>&port=<port>`)
+
+Client connects to `wss://<relay>/__cronus/udp?host=<hostname>&port=<port>`. The relay validates and normalizes hostname/port before opening any UDP socket. The hostname must be an allowlisted exact hostname (no IP literals in the public contract; no credentials/path tricks), the port must be 1-65535, and DNS answers must be public IPv4 only. The selected IPv4 address is pinned by connecting the UDP socket to that address to prevent DNS rebinding on later sends.
+
+After connect, WebSocket messages are raw binary datagrams in both directions only. Text frames are rejected. No JSON setup frame is used on the UDP route. Datagram size, idle timeout, setup timeout, origin checks (when configured), and per-IP upgrade rate limits are enforced. Sockets are closed on client close/error/timeout.
+
+UDP is fail-closed unless `CRONUS_UDP_ALLOWED_HOSTS` contains exact destination hostnames.
 
 ## Security configuration
 
-The relay fails closed unless `CRONUS_WS_ALLOWED_HOSTS` contains one or more exact destination hostnames, comma-separated. For example:
-
 ```sh
-CRONUS_WS_ALLOWED_HOSTS=play.example.net,ws.example.org npm start
+CRONUS_WS_ALLOWED_HOSTS=play.example.net \
+CRONUS_UDP_ALLOWED_HOSTS=play.example.net \
+CRONUS_ALLOWED_ORIGINS=https://your-game-host.example \
+CRONUS_RATE_MAX=60 \
+CRONUS_RATE_WINDOW_MS=60000 \
+npm start
 ```
 
-Entries are exact hostnames, not suffixes or wildcards. Do not add broad domains or user-controlled values. Each destination must use `ws:` or `wss:`, have no credentials or fragment, and match an allowlist entry. Paths and query strings are preserved for upstream protocols. DNS answers are checked for non-public addresses, then the selected public address is pinned into the outbound connection to prevent a second DNS lookup from rebinding the destination. Request headers are allowlisted and CR/LF/NUL injection is rejected.
-
-Frame, queue, setup, connection, and idle timeouts are bounded. This relay is not deployed or wired into Vercel by this package.
+`CRONUS_ALLOWED_ORIGINS` is optional; when empty, origin is not enforced (useful for non-browser clients). When set, only listed origins may upgrade. Existing HTTP and WS routes remain intact.
 
 ## Run and test
 
@@ -22,6 +37,4 @@ npm test
 npm start
 ```
 
-The test suite includes a local WebSocket integration test that exercises the relay's real `ws` transport in both directions with text and binary frames, upstream close-code/reason propagation, and the setup timeout. That test injects a loopback destination validator only at the internal test seam; production requests still use the strict DNS and hostname policy above.
-
-No UDP endpoint is included. The guest-side UDP destination and datagram protocol has not been established from the available artifacts, so implementing it would invent behavior. HTTP, Xbox, and DNS routes are also not implemented yet; they require verified guest request formats and narrow service-specific host allowlists.
+The tests cover WS/HTTP policy and transport behavior, UDP destination validation (valid host/port, invalid hostname/port, private/reserved/non-public DNS answers), UDP binary forwarding, and cleanup.
