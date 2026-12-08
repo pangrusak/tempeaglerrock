@@ -112,3 +112,30 @@ test('does not treat lookalike hostnames as approved provider domains', async ()
     assert.equal(fetched, false);
   }
 });
+
+test('automatically permits the observed Enchanted GG multiplayer endpoint, including Bedrock port URLs', async () => {
+  for (const url of ['http://play.enchanted.gg/v1/join', 'http://play.enchanted.gg:19132/v1/join']) {
+    const response = await requestTo(url);
+    assert.equal(response.status, 200);
+  }
+});
+
+test('automatically permits the observed InPvP multiplayer endpoint, including Bedrock port URLs', async () => {
+  for (const url of ['https://play.inpvp.net/v1/join', 'https://play.inpvp.net:19132/v1/join']) {
+    const response = await requestTo(url);
+    assert.equal(response.status, 200);
+  }
+});
+
+test('does not permit lookalike Minecraft server hostnames', async () => {
+  for (const url of ['https://evil-play.enchanted.gg/', 'https://play.inpvp.net.attacker.example/']) {
+    let fetched = false;
+    const response = await requestTo(url, async () => {
+      fetched = true;
+      return new Response('bad');
+    });
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /allowlist/i);
+    assert.equal(fetched, false);
+  }
+});
