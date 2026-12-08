@@ -66,3 +66,48 @@ test('rejects a Cronus HTTP destination outside the allowlist', async () => {
   assert.equal(response.status, 400);
   assert.match(await response.text(), /allowlist/i);
 });
+
+async function requestTo(url, fetchImpl = async () => new Response('ok')) {
+  const request = new Request('http://relay/__cronus/http', {
+    method: 'POST',
+    headers: {
+      'x-cronus-method': 'GET',
+      'x-cronus-url': Buffer.from(url).toString('base64'),
+      'x-cronus-headers': Buffer.from('\n').toString('base64')
+    }
+  });
+  return handleHttpProxy(request, {allowedHosts: [], fetchImpl});
+}
+
+test('automatically permits official Xbox Live service subdomains', async () => {
+  let fetched = false;
+  const response = await requestTo('https://device.auth.xboxlive.com/device/authenticate', async () => {
+    fetched = true;
+    return new Response('ok');
+  });
+  assert.equal(response.status, 200);
+  assert.equal(fetched, true);
+});
+
+test('automatically permits official Minecraft Services subdomains', async () => {
+  const response = await requestTo('https://store.mktpl.minecraft-services.net/api/v1.0/session/config');
+  assert.equal(response.status, 200);
+});
+
+test('automatically permits official PlayFab subdomains', async () => {
+  const response = await requestTo('https://20CA2.playfabapi.com/Client/GetTitlePublicKey');
+  assert.equal(response.status, 200);
+});
+
+test('does not treat lookalike hostnames as approved provider domains', async () => {
+  for (const url of ['https://xboxlive.com.attacker.example/', 'https://notxboxlive.com/']) {
+    let fetched = false;
+    const response = await requestTo(url, async () => {
+      fetched = true;
+      return new Response('bad');
+    });
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /allowlist/i);
+    assert.equal(fetched, false);
+  }
+});

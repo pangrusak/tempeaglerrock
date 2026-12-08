@@ -1,9 +1,10 @@
 const MAX_URL = 2048;
 const MAX_BODY = 4 * 1024 * 1024;
 const allowedMethods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const trustedHostSuffixes = ['xboxlive.com', 'minecraft-services.net', 'playfabapi.com'];
 
 function decode(value, label) {
-  if (typeof value !== 'string' || !value || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error(`invalid ${label}`);
+  if (typeof value !== 'string' || !value || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error(\`invalid \${label}\`);
   return Buffer.from(value, 'base64').toString('utf8');
 }
 
@@ -17,7 +18,7 @@ function parseHeaders(lines) {
     if (at <= 0) throw new Error('invalid request headers');
     const name = line.slice(0, at).trim();
     const value = line.slice(at + 1).trim();
-    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || /[\u0000-\u0008\u000A-\u001F\u007F]/.test(value)) throw new Error('invalid request headers');
+    if (!/^[!#$%&'*+.^_\`|~0-9A-Za-z-]+$/.test(name) || /[\u0000-\u0008\u000A-\u001F\u007F]/.test(value)) throw new Error('invalid request headers');
     headers[name] = value;
   }
   return headers;
@@ -27,7 +28,10 @@ function validateUrl(raw, allowedHosts) {
   if (typeof raw !== 'string' || raw.length > MAX_URL) throw new Error('invalid destination');
   const url = new URL(raw);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) throw new Error('invalid destination');
-  if (!allowedHosts.some((host) => host.toLowerCase().replace(/\.$/, '') === url.hostname.toLowerCase().replace(/\.$/, ''))) throw new Error('destination host not allowlisted');
+  const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
+  const exactMatch = allowedHosts.some((host) => host.toLowerCase().replace(/\.$/, '') === hostname);
+  const trustedProviderMatch = trustedHostSuffixes.some((suffix) => hostname === suffix || hostname.endsWith(\`.\${suffix}\`));
+  if (!exactMatch && !trustedProviderMatch) throw new Error('destination host not allowlisted');
   return url;
 }
 
@@ -41,11 +45,11 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
     const upstream = await fetchImpl(url.toString(), {method, headers, body});
     const responseHeaders = [];
-    upstream.headers.forEach((value, name) => responseHeaders.push(`${name}: ${value}`));
+    upstream.headers.forEach((value, name) => responseHeaders.push(\`\${name}: \${value}\`));
     const bytes = new Uint8Array(await upstream.arrayBuffer());
     return new Response(bytes, {
       status: 200,
-      headers: {'x-cronus-status': String(upstream.status), 'x-cronus-headers': Buffer.from(responseHeaders.join('\n')).toString('base64')}
+      headers: {'x-cronus-status': String(upstream.status), 'x-cronus-headers': Buffer.from(responseHeaders.join('\\n')).toString('base64')}
     });
   } catch (error) {
     return new Response(String(error.message || error), {status: 400, headers: {'x-cronus-error': String(error.message || error)}});
@@ -56,7 +60,7 @@ export async function handleNodeHttpProxy(req, res, options) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) { size += chunk.length; if (size > MAX_BODY) { res.writeHead(413); res.end('request body too large'); return; } chunks.push(chunk); }
-  const request = new Request(`http://${req.headers.host || 'relay'}${req.url}`, {method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined, duplex: 'half'});
+  const request = new Request(\`http://\${req.headers.host || 'relay'}\${req.url}\`, {method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined, duplex: 'half'});
   const response = await handleHttpProxy(request, options);
   res.writeHead(response.status, Object.fromEntries(response.headers));
   res.end(Buffer.from(await response.arrayBuffer()));
