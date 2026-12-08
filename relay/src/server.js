@@ -10,7 +10,7 @@ const csv = (value) => String(value || '').split(',').map((item) => item.trim())
 const allowedHosts = csv(process.env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
 const udpAllowedHosts = csv(process.env.CRONUS_UDP_ALLOWED_HOSTS).map((host) => host.toLowerCase());
 const httpAllowedHosts = csv(process.env.CRONUS_HTTP_ALLOWED_HOSTS || process.env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
-const configuredUdpPorts = csv(process.env.CRONUS_UDP_ALLOWED_PORTS || '19132').map((value) => /^\\d+$/.test(value) ? Number(value) : NaN);
+const configuredUdpPorts = csv(process.env.CRONUS_UDP_ALLOWED_PORTS || '19132').map((value) => /^\d+$/.test(value) ? Number(value) : NaN);
 const udpAllowedPorts = configuredUdpPorts.length && configuredUdpPorts.every((value) => Number.isInteger(value) && value >= 1 && value <= 65535)
   ? configuredUdpPorts
   : [];
@@ -48,7 +48,7 @@ function applyHttpCors(request, response) {
 }
 
 function deny(socket, status, message) {
-  socket.write(`HTTP/1.1 ${status} ${message}\\r\\nConnection: close\\r\\n\\r\\n`);
+  socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\n\r\n`);
   socket.destroy();
 }
 
