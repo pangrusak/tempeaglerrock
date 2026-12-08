@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRelayServer} from '../src/server.js';
+import {WebSocket} from 'ws';
 
 async function withServer(options, run) {
   const {server} = createRelayServer(options);
@@ -62,5 +63,26 @@ test('HTTP proxy response retains CORS and exposes Cronus response headers', asy
     assert.equal(response.headers.get('access-control-allow-origin'), 'https://eaglerrock.vercel.app');
     assert.match(response.headers.get('access-control-expose-headers'), /x-cronus-status/i);
     assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array([1, 2, 3]));
+  });
+});
+
+test('UDP WebSocket upgrade is available without a fixed upstream WebSocket URL', async () => {
+  let attached = false;
+  await withServer({
+    env: {CRONUS_CORS_ORIGINS: 'https://eaglerrock.vercel.app'},
+    attachUdpProxyImpl(client) {
+      attached = true;
+      client.close(1000, 'test complete');
+    }
+  }, async (base) => {
+    const ws = new WebSocket(base.replace(/^http/, 'ws') + '/__cronus/udp');
+    const opened = new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    const closed = new Promise(resolve => ws.once('close', resolve));
+    await opened;
+    await closed;
+    assert.equal(attached, true);
   });
 });
