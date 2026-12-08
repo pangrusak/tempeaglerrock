@@ -67,6 +67,7 @@ test('rejects a Cronus HTTP destination outside the allowlist', async () => {
   assert.match(await response.text(), /allowlist/i);
 });
 
+
 async function requestTo(url, fetchImpl = async () => new Response('ok')) {
   const request = new Request('http://relay/__cronus/http', {
     method: 'POST',
