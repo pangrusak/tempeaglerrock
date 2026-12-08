@@ -62,7 +62,7 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
     if (!['/__cronus/ws', '/__cronus/udp'].includes(pathname)) return socket.destroy();
     const destination = pathname === '/__cronus/udp' ? env.CRONUS_UPSTREAM_URL : undefined;
     if (!allowedHosts.length || (pathname === '/__cronus/udp' && !destination)) {
-      socket.write('HTTP/1.1 503 Service Unavailable\\r\\nConnection: close\\r\\n\\r\\n');
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       return socket.destroy();
     }
     wss.handleUpgrade(request, socket, head, client => attachProxyImpl(client, {allowedHosts, destination}));
