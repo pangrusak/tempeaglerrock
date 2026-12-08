@@ -2,7 +2,7 @@
 
 This is a standalone persistent service for the confirmed Cronus WebSocket ABI. A client connects to `/__cronus/ws`, sends one UTF-8 JSON setup message `{ "url": "wss://...", "headers": { ... } }`, then sends text or binary frames. The relay forwards frames in both directions and mirrors upstream close lifecycle.
 
-The browser's configured `proxy` base connects to `/__cronus/udp` using raw text or binary WebSocket frames. Set `CRONUS_UPSTREAM_URL` to the fixed upstream WebSocket destination; this endpoint does not implement UDP datagram transport.
+The browser's configured `proxy` base connects to `/__cronus/udp` using raw text or binary WebSocket frames. Set `CRONUS_UPSTREAM_URL` to the fixed upstream WebSocket destination; this endpoint does not implement UDP datagram transport. For the HTTP bridge, the service accepts `POST /__cronus/http` and answers CORS preflight requests (`OPTIONS`) for the exact origins in `CRONUS_CORS_ORIGINS`. The default browser origin is `https://eaglerrock.vercel.app`; override it with a comma-separated exact-origin list when needed. `GET /healthz` returns `ok` for deployment health checks.
 
 ## Security configuration
 
