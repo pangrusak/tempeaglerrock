@@ -4,6 +4,7 @@ import {udpLimits, validateUdpDestination} from './policy.js';
 export function attachUdpProxy(client, {
   lookup,
   allowedHosts = [],
+  allowedPorts = [19132],
   validateDestinationImpl = validateUdpDestination,
   createSocket = dgram.createSocket,
   timeouts = udpLimits
@@ -27,7 +28,7 @@ export function attachUdpProxy(client, {
     async open(hostname, port) {
       let destination;
       try {
-        destination = await validateDestinationImpl(hostname, port, lookup, allowedHosts);
+        destination = await validateDestinationImpl(hostname, port, lookup, allowedHosts, allowedPorts);
       } catch {
         return fail(1008, 'invalid destination');
       }
