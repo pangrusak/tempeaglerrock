@@ -2,7 +2,16 @@ const MAX_URL = 2048;
 const MAX_BODY = 4 * 1024 * 1024;
 const allowedMethods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 const trustedHostSuffixes = ['xboxlive.com', 'minecraft-services.net', 'playfabapi.com'];
-const trustedExactHosts = new Set(['play.enchanted.gg', 'play.inpvp.net', 'content1.prod.catalog.playfab.com']);
+const trustedExactHosts = new Set([
+  'play.enchanted.gg',
+  'play.inpvp.net',
+  'content1.prod.catalog.playfab.com',
+  'nethernet.playhive.com',
+  'play.megasmp.gg',
+  'mco.lbsg.net',
+  'mco.cubecraft.net',
+  'play.galaxite.net'
+]);
 
 function decode(value, label) {
   if (typeof value !== 'string' || !value || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error(`invalid ${label}`);
