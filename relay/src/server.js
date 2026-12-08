@@ -4,6 +4,7 @@ import {attachProxy} from './proxy.js';
 import {attachUdpProxy} from './udp-proxy.js';
 import {handleNodeHttpProxy} from './http-proxy.js';
 import {udpLimits} from './policy.js';
+import {resolveDns} from './dns.js';
 
 const port = Number(process.env.PORT || 8787);
 const csv = (value) => String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
@@ -57,6 +58,13 @@ const server = http.createServer((request, response) => {
   if (pathname === '/healthz' && request.method === 'GET') {
     response.writeHead(200, {'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store'});
     response.end('ok');
+    return;
+  }
+  if (pathname === '/__cronus/dns' && request.method === 'GET') {
+    const url = new URL(request.url, 'http://relay');
+    const addresses = await resolveDns(url.searchParams.get('name'), Number(url.searchParams.get('v6') || 0));
+    response.writeHead(200, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store'});
+    response.end(JSON.stringify(addresses));
     return;
   }
   if (pathname === '/__cronus/http' && (request.method === 'OPTIONS' || request.method === 'POST')) {
