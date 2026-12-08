@@ -55,6 +55,15 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
       headers: {'x-cronus-status': String(upstream.status), 'x-cronus-headers': Buffer.from(responseHeaders.join('\n')).toString('base64')}
     });
   } catch (error) {
+    // Fetch errors often wrap the useful socket/TLS/DNS failure in error.cause.
+    // Log only diagnostic fields: never request headers, bodies, or credentials.
+    console.error('[cronus:http] upstream request failed', {
+      name: error?.name || 'Error',
+      message: error?.message || 'unknown error',
+      causeName: error?.cause?.name || null,
+      causeCode: error?.cause?.code || null,
+      causeMessage: error?.cause?.message || null
+    });
     return new Response(String(error.message || error), {status: 400, headers: {'x-cronus-error': String(error.message || error)}});
   }
 }
