@@ -8,14 +8,16 @@ function decode(value, label) {
 }
 
 function parseHeaders(lines) {
-  const headers = {};
+  const headers = Object.create(null);
   if (!lines) return headers;
-  for (const line of lines.split('\\n')) {
+  for (const line of lines.split(/\r?\n/)) {
+    // WASM emits LF-delimited headers and includes a final newline.
+    if (line === '') continue;
     const at = line.indexOf(':');
     if (at <= 0) throw new Error('invalid request headers');
     const name = line.slice(0, at).trim();
     const value = line.slice(at + 1).trim();
-    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || /[\r\n\0]/.test(value)) throw new Error('invalid request headers');
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || /[\u0000-\u0008\u000A-\u001F\u007F]/.test(value)) throw new Error('invalid request headers');
     headers[name] = value;
   }
   return headers;
