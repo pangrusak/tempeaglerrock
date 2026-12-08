@@ -5,12 +5,13 @@ import {resolve} from 'node:path';
 import {attachProxy} from './proxy.js';
 import {handleNodeHttpProxy} from './http-proxy.js';
 import {resolveDns} from './dns.js';
+import {attachUdpProxy} from './udp.js';
 
 function csv(value) {
   return String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
 }
 
-export function createRelayServer({env = process.env, attachProxyImpl = attachProxy, httpProxyImpl = handleNodeHttpProxy} = {}) {
+export function createRelayServer({env = process.env, attachProxyImpl = attachProxy, attachUdpProxyImpl = attachUdpProxy, httpProxyImpl = handleNodeHttpProxy} = {}) {
   const allowedHosts = csv(env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
   const httpAllowedHosts = csv(env.CRONUS_HTTP_ALLOWED_HOSTS || env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
   const allowedOrigins = new Set(csv(env.CRONUS_CORS_ORIGINS || 'https://eaglerrock.vercel.app'));
@@ -65,16 +66,28 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
 
   const wss = new WebSocketServer({noServer: true, maxPayload: 1024 * 1024});
   server.on('upgrade', (request, socket, head) => {
-    let pathname;
-    try { pathname = new URL(request.url, 'http://relay').pathname; }
+    let url;
+    try { url = new URL(request.url, 'http://relay'); }
     catch { return socket.destroy(); }
+    const pathname = url.pathname;
     if (!['/__cronus/ws', '/__cronus/udp'].includes(pathname)) return socket.destroy();
-    const destination = pathname === '/__cronus/udp' ? env.CRONUS_UPSTREAM_URL : undefined;
-    if (!allowedHosts.length || (pathname === '/__cronus/udp' && !destination)) {
-      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+
+    const origin = request.headers.origin;
+    if (origin && !allowedOrigins.has(origin)) {
+      socket.write('HTTP/1.1 403 Forbidden\\r\\nConnection: close\\r\\n\\r\\n');
       return socket.destroy();
     }
-    wss.handleUpgrade(request, socket, head, client => attachProxyImpl(client, {allowedHosts, destination}));
+
+    if (pathname === '/__cronus/udp') {
+      wss.handleUpgrade(request, socket, head, client => attachUdpProxyImpl(client));
+      return;
+    }
+
+    if (!allowedHosts.length) {
+      socket.write('HTTP/1.1 503 Service Unavailable\\r\\nConnection: close\\r\\n\\r\\n');
+      return socket.destroy();
+    }
+    wss.handleUpgrade(request, socket, head, client => attachProxyImpl(client, {allowedHosts}));
   });
 
   return {server, allowedHosts, httpAllowedHosts, allowedOrigins};
