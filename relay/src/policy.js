@@ -68,9 +68,10 @@ export async function validateDestination(raw, lookup = dns.lookup, allowedHosts
   return {url, address: records[0].address, family: records[0].family || net.isIP(records[0].address)};
 }
 
-export async function validateUdpDestination(hostname, port, lookup = dns.lookup, allowedHosts = []) {
+export async function validateUdpDestination(hostname, port, lookup = dns.lookup, allowedHosts = [], allowedPorts = [19132]) {
   const normalizedHost = normalizeAndValidateHostname(hostname);
   const normalizedPort = parsePort(port);
+  if (!Array.isArray(allowedPorts) || !allowedPorts.includes(normalizedPort)) throw new Error('destination UDP port not allowlisted');
   if (!allowedHosts.some((host) => normalizeHost(host) === normalizedHost)) throw new Error('destination host not allowlisted');
   const records = net.isIP(normalizedHost)
     ? [{address: normalizedHost, family: net.isIP(normalizedHost)}]
