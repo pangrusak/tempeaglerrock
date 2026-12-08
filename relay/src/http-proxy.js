@@ -2,6 +2,7 @@ const MAX_URL = 2048;
 const MAX_BODY = 4 * 1024 * 1024;
 const allowedMethods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 const trustedHostSuffixes = ['xboxlive.com', 'minecraft-services.net', 'playfabapi.com'];
+const trustedExactHosts = new Set(['play.enchanted.gg', 'play.inpvp.net']);
 
 function decode(value, label) {
   if (typeof value !== 'string' || !value || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error(`invalid ${label}`);
@@ -31,7 +32,7 @@ function validateUrl(raw, allowedHosts) {
   const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
   const exactMatch = allowedHosts.some((host) => host.toLowerCase().replace(/\.$/, '') === hostname);
   const trustedProviderMatch = trustedHostSuffixes.some((suffix) => hostname === suffix || hostname.endsWith('.' + suffix));
-  if (!exactMatch && !trustedProviderMatch) throw new Error('destination host not allowlisted');
+  if (!exactMatch && !trustedProviderMatch && !trustedExactHosts.has(hostname)) throw new Error('destination host not allowlisted');
   return url;
 }
 
