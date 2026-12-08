@@ -86,3 +86,22 @@ test('UDP WebSocket upgrade is available without a fixed upstream WebSocket URL'
     assert.equal(attached, true);
   });
 });
+
+test('UDP WebSocket derives a validated destination from query parameters', async () => {
+  let destination;
+  await withServer({
+    env: {CRONUS_CORS_ORIGINS: 'https://eaglerrock.vercel.app'},
+    attachUdpProxyImpl(_client, options) {
+      destination = options.destination;
+      _client.close(1000, 'test complete');
+    }
+  }, async (base) => {
+    const ws = new WebSocket(base.replace(/^http/, 'ws') + '/__cronus/udp?host=mc.example.net&port=19132');
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    await new Promise(resolve => ws.once('close', resolve));
+  });
+  assert.deepEqual(destination, {host: 'mc.example.net', port: 19132});
+});

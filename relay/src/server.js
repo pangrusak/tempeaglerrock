@@ -79,7 +79,10 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
     }
 
     if (pathname === '/__cronus/udp') {
-      wss.handleUpgrade(request, socket, head, client => attachUdpProxyImpl(client));
+      const host = url.searchParams.get('host');
+      const port = url.searchParams.get('port');
+      const destination = host === null && port === null ? undefined : {host, port: Number(port)};
+      wss.handleUpgrade(request, socket, head, client => attachUdpProxyImpl(client, {destination}));
       return;
     }
 
