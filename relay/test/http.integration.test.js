@@ -139,3 +139,27 @@ test('does not permit lookalike Minecraft server hostnames', async () => {
     assert.equal(fetched, false);
   }
 });
+
+
+test('allows the exact PlayFab catalog CDN host for thumbnail assets', async () => {
+  let fetched = false;
+  const response = await requestTo('https://content1.prod.catalog.playfab.com/pf-namespace/title/id/image_Thumbnail_0.jpg', async (_url, init) => {
+    fetched = true;
+    assert.equal(init.redirect, 'manual');
+    return new Response('image', {headers: {'content-type': 'image/jpeg'}});
+  });
+  assert.equal(response.status, 200);
+  assert.equal(fetched, true);
+});
+
+test('does not automatically follow upstream redirects', async () => {
+  let fetchCount = 0;
+  const response = await requestTo('https://play.enchanted.gg/v1/join', async (_url, init) => {
+    fetchCount++;
+    assert.equal(init.redirect, 'manual');
+    return new Response('', {status: 302, headers: {location: 'https://attacker.example/'}});
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-cronus-status'), '302');
+  assert.equal(fetchCount, 1);
+});
