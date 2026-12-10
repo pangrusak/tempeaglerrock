@@ -317,3 +317,42 @@ test('NetherNet signaling accepts SDP content types with charset parameters', as
   assert.equal(offerTracked, true);
   assert.equal(answerTracked, true);
 });
+
+
+test('recovers the runtime session from the encoded Cronus header block and never forwards it upstream', async () => {
+  const session = '12345678-1234-4abc-8def-1234567890ab';
+  let offerSession = null;
+  let answerSession = null;
+  const request = new Request('http://relay/__cronus/http', {
+    method: 'POST',
+    headers: {
+      'x-cronus-method': 'POST',
+      'x-cronus-url': Buffer.from('https://join.example/v1/join/network-123').toString('base64'),
+      'x-cronus-headers': Buffer.from([
+        'Content-Type: application/sdp',
+        `x-cronus-session: ${session}`,
+        ''
+      ].join('\\n')).toString('base64')
+    },
+    body: 'v=0'
+  });
+  const response = await handleHttpProxy(request, {
+    logger: () => {},
+    onNetherNetOffer: async context => { offerSession = context.session; },
+    onNetherNetAnswer: async context => {
+      answerSession = context.session;
+      return {accepted: true, candidateType: 'srflx', port: 52341};
+    },
+    fetchImpl: async (_url, init) => {
+      assert.equal(init.headers['Content-Type'], 'application/sdp');
+      assert.equal(init.headers['x-cronus-session'], undefined);
+      return new Response([
+        'v=0',
+        'a=candidate:1 1 udp 1694498815 8.8.8.8 52341 typ srflx'
+      ].join('\\n'), {status: 200, headers: {'content-type': 'application/sdp'}});
+    }
+  });
+  assert.equal(response.headers.get('x-cronus-status'), '200');
+  assert.equal(offerSession, session);
+  assert.equal(answerSession, session);
+});
