@@ -273,6 +273,7 @@ test('NetherNet candidate routing rejects public IPs unrelated to the signaling 
   let route;
   let destination;
   await withServer({
+    dnsSessionWaitMs: 10,
     env: {CRONUS_UDP_ALLOWED_HOSTS: '*', CRONUS_UDP_ALLOWED_PORTS: '19132'},
     resolveDnsImpl: async () => ['8.8.8.8'],
     httpProxyImpl: async (_request, response, options) => {
