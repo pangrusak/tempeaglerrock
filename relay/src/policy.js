@@ -40,7 +40,7 @@ function publicAddress(address) {
 }
 
 function normalizeHost(hostname) {
-  return hostname.replace(/^\\[|\\]$/g, '').toLowerCase().replace(/\\.$/, '');
+  return hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
 }
 
 export async function validateDestination(raw, lookup = dns.lookup, allowedHosts = []) {
@@ -94,7 +94,7 @@ export function sanitizeHeaders(input = {}) {
     if (seen.has(lower)) throw new Error('duplicate header');
     seen.add(lower);
     if (!allowedHeaders.has(lower) || typeof value !== 'string' ||
-        value.length > MAX_HEADER_VALUE_LENGTH || /[\\r\\n\\0]/.test(value)) {
+        value.length > MAX_HEADER_VALUE_LENGTH || /[\r\n\0]/.test(value)) {
       throw new Error('header not allowed');
     }
     output[key] = value;
