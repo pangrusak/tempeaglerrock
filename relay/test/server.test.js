@@ -105,3 +105,13 @@ test('UDP WebSocket derives a validated destination from query parameters', asyn
   });
   assert.deepEqual(destination, {host: 'mc.example.net', port: 19132});
 });
+\ntest('wildcard CORS permits arbitrary origins and legacy allowed-origins variable', async () => {
+  await withServer({env: {CRONUS_ALLOWED_ORIGINS: '*'}}, async (base) => {
+    const response = await fetch(base + '/__cronus/http', {
+      method: 'OPTIONS',
+      headers: {Origin: 'https://arbitrary-game.example', 'Access-Control-Request-Method': 'POST'}
+    });
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get('access-control-allow-origin'), 'https://arbitrary-game.example');
+  });
+});
