@@ -333,7 +333,7 @@ test('recovers the runtime session from the encoded Cronus header block and neve
         'Content-Type: application/sdp',
         `x-cronus-session: ${session}`,
         ''
-      ].join('\\n')).toString('base64')
+      ].join('\n')).toString('base64')
     },
     body: 'v=0'
   });
@@ -351,7 +351,7 @@ test('recovers the runtime session from the encoded Cronus header block and neve
       return new Response([
         'v=0',
         'a=candidate:1 1 udp 1694498815 8.8.8.8 52341 typ srflx'
-      ].join('\\n'), {status: 200, headers: {'content-type': 'application/sdp'}});
+      ].join('\n'), {status: 200, headers: {'content-type': 'application/sdp'}});
     }
   });
   assert.equal(response.headers.get('x-cronus-status'), '200');
