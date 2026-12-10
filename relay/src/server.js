@@ -128,7 +128,7 @@ export function createRelayServer({
       if (request.method === 'OPTIONS') {
         response.writeHead(204); response.end(); return;
       }
-      httpProxyImpl(request, response, {allowedHosts: httpAllowedHosts}).catch(() => {
+      httpProxyImpl(request, response, {allowedHosts: httpAllowedHosts, logger}).catch(() => {
         if (!response.headersSent) { response.writeHead(502); response.end('proxy failure'); }
       });
       return;
