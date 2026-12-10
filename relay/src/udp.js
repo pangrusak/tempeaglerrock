@@ -39,11 +39,17 @@ function isPublicIPv4(address) {
   return true;
 }
 
-export async function resolveUdpTarget({host, port}, lookup = dns.lookup) {
-  if (!validHostname(host) || Number(port) !== 19132) {
-    throw new Error('UDP destination must be a hostname on port 19132');
-  }
+export async function resolveUdpTarget({host, port}, lookup = dns.lookup, {allowedHosts = ['*'], allowedPorts = ['19132']} = {}) {
+  if (!validHostname(host)) throw new Error('invalid UDP destination hostname');
   const hostname = normalizeHost(host);
+  if (!allowedHosts.some(item => item === '*' || normalizeHost(item) === hostname)) {
+    throw new Error('UDP destination host not allowlisted');
+  }
+  const destinationPort = Number(port);
+  if (!Number.isInteger(destinationPort) || destinationPort < 1 || destinationPort > 65535 ||
+      !allowedPorts.some(item => item === '*' || Number(item) === destinationPort)) {
+    throw new Error('UDP destination port not allowlisted');
+  }
   const records = net.isIPv4(hostname)
     ? [{address: hostname, family: 4}]
     : await lookup(hostname, {all: true, verbatim: true});
@@ -59,7 +65,9 @@ export function attachUdpProxy(client, {
   lookup = dns.lookup,
   createSocket = dgram.createSocket,
   connectTimeoutMs = CONNECT_TIMEOUT_MS,
-  idleTimeoutMs = IDLE_TIMEOUT_MS
+  idleTimeoutMs = IDLE_TIMEOUT_MS,
+  allowedHosts = ['*'],
+  allowedPorts = ['19132']
 } = {}) {
   let socket;
   let configured = false;
