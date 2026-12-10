@@ -18,10 +18,14 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
   const udpAllowedHosts = csv(env.CRONUS_UDP_ALLOWED_HOSTS ?? '*');
   const udpAllowedPorts = csv(env.CRONUS_UDP_ALLOWED_PORTS ?? '19132');
 
+  function originAllowed(origin) {
+    return !origin || allowedOrigins.has('*') || allowedOrigins.has(origin);
+  }
+
   function applyCors(request, response) {
     const origin = request.headers.origin;
+    if (!originAllowed(origin)) return false;
     if (!origin) return true;
-    if (!allowedOrigins.has('*') && !allowedOrigins.has(origin)) return false;
     response.setHeader('Access-Control-Allow-Origin', origin);
     response.setHeader('Vary', 'Origin');
     response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -74,12 +78,8 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
     const pathname = url.pathname;
     if (!['/__cronus/ws', '/__cronus/udp'].includes(pathname)) return socket.destroy();
 
-    const origin = request.headers.origin;
-    if (origin && !allowedOrigins.has('*') && !allowedOrigins.has(origin)) {
-      socket.write('HTTP/1.1 403 Forbidden\\r\
-Connection: close\\r\
-\\r\
-');
+    if (!originAllowed(request.headers.origin)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return socket.destroy();
     }
 
@@ -92,10 +92,7 @@ Connection: close\\r\
     }
 
     if (!allowedHosts.length) {
-      socket.write('HTTP/1.1 503 Service Unavailable\\r\
-Connection: close\\r\
-\\r\
-');
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       return socket.destroy();
     }
     wss.handleUpgrade(request, socket, head, client => attachProxyImpl(client, {allowedHosts}));
