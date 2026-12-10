@@ -14,12 +14,12 @@ function csv(value) {
 export function createRelayServer({env = process.env, attachProxyImpl = attachProxy, attachUdpProxyImpl = attachUdpProxy, httpProxyImpl = handleNodeHttpProxy} = {}) {
   const allowedHosts = csv(env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
   const httpAllowedHosts = csv(env.CRONUS_HTTP_ALLOWED_HOSTS || env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
-  const allowedOrigins = new Set(csv(env.CRONUS_CORS_ORIGINS || 'https://eaglerrock.vercel.app'));
+  const allowedOrigins = new Set(csv(env.CRONUS_CORS_ORIGINS ?? env.CRONUS_ALLOWED_ORIGINS ?? 'https://eaglerrock.vercel.app'));\n  const udpAllowedHosts = csv(env.CRONUS_UDP_ALLOWED_HOSTS ?? '*');\n  const udpAllowedPorts = csv(env.CRONUS_UDP_ALLOWED_PORTS ?? '19132');
 
   function applyCors(request, response) {
     const origin = request.headers.origin;
     if (!origin) return true;
-    if (!allowedOrigins.has(origin)) return false;
+    if (!allowedOrigins.has('*') && !allowedOrigins.has(origin)) return false;
     response.setHeader('Access-Control-Allow-Origin', origin);
     response.setHeader('Vary', 'Origin');
     response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -82,7 +82,7 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
       const host = url.searchParams.get('host');
       const port = url.searchParams.get('port');
       const destination = host === null && port === null ? undefined : {host, port: Number(port)};
-      wss.handleUpgrade(request, socket, head, client => attachUdpProxyImpl(client, {destination}));
+      wss.handleUpgrade(request, socket, head, client => attachUdpProxyImpl(client, {destination, allowedHosts: udpAllowedHosts, allowedPorts: udpAllowedPorts}));
       return;
     }
 
@@ -93,7 +93,7 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
     wss.handleUpgrade(request, socket, head, client => attachProxyImpl(client, {allowedHosts}));
   });
 
-  return {server, allowedHosts, httpAllowedHosts, allowedOrigins};
+  return {server, allowedHosts, httpAllowedHosts, allowedOrigins, udpAllowedHosts, udpAllowedPorts};
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
