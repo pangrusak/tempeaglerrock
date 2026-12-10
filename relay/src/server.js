@@ -46,7 +46,7 @@ export function createRelayServer({
     response.setHeader('Access-Control-Allow-Origin', origin);
     response.setHeader('Vary', 'Origin');
     response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    response.setHeader('Access-Control-Allow-Headers', 'content-type, x-cronus-method, x-cronus-url, x-cronus-headers');
+    response.setHeader('Access-Control-Allow-Headers', 'content-type, x-cronus-method, x-cronus-url, x-cronus-headers, x-cronus-session');
     response.setHeader('Access-Control-Expose-Headers', 'x-cronus-status, x-cronus-headers, x-cronus-error');
     response.setHeader('Access-Control-Max-Age', '600');
     return true;
