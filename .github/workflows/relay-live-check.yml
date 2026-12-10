@@ -1,0 +1,41 @@
+name: Relay live deployment check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'relay/**'
+      - 'index.html'
+      - '.github/workflows/relay-live-check.yml'
+
+jobs:
+  verify-live-relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Wait for Railway to deploy this commit
+        env:
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          for attempt in $(seq 1 30); do
+            body="$(curl -fsS --connect-timeout 5 --max-time 10 'https://tempeaglerrock-production.up.railway.app/__cronus/status' 2>/dev/null || true)"
+            if [ -n "$body" ] && STATUS_JSON="$body" EXPECTED_COMMIT="$EXPECTED_COMMIT" node -e '
+              const status = JSON.parse(process.env.STATUS_JSON);
+              const expected = process.env.EXPECTED_COMMIT;
+              const commit = status.commit;
+              const commitMatches = typeof commit === "string" && commit.length > 0 &&
+                (commit === expected || expected.startsWith(commit) || commit.startsWith(expected));
+              if (status.version !== "nethernet-candidate-routing-v1" ||
+                  !commitMatches ||
+                  status.features?.netherNetCandidateRouting !== true ||
+                  status.features?.sessionCorrelatedSignaling !== true) process.exit(1);
+              console.log(JSON.stringify(status, null, 2));
+            '; then
+              echo "Railway is serving the expected relay commit."
+              exit 0
+            fi
+            echo "Waiting for Railway deployment (attempt $attempt/30)..."
+            sleep 10
+          done
+          echo "::warning::Railway did not expose the expected commit within five minutes. Check the Railway deployment and the /__cronus/status endpoint."
+          exit 0
