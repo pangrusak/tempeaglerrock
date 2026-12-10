@@ -273,7 +273,7 @@ test('extracts UDP ICE candidates without accepting malformed or TCP candidates'
     'a=candidate:2 1 tcp 1694498815 192.0.2.10 9 typ host tcptype active',
     'a=candidate:3 1 udp 1694498815 203.0.113.12 52341 typ srflx raddr 10.0.0.1 rport 45000',
     'a=candidate:broken udp'
-  ].join('\\n');
+  ].join('\n');
   assert.deepEqual(extractNetherNetCandidates(sdp), [
     {address: '192.0.2.10', port: 45000, priority: 2130706431, type: 'host', transport: 'udp'},
     {address: '203.0.113.12', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
