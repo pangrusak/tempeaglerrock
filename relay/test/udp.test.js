@@ -103,3 +103,36 @@ test('UDP relay accepts the first raw guest datagram and resolves its target fro
   assert.deepEqual(socket.connected, {port: 19132, address: '8.8.8.8'});
   assert.deepEqual(socket.sent, [firstPacket]);
 });
+
+
+test('UDP relay accepts a server candidate port only when supplied by the trusted signaling resolver', async () => {
+  const client = new FakeClient();
+  const socket = new FakeSocket();
+  attachUdpProxy(client, {
+    resolveDestination: async () => ({
+      host: 'mc.example.net',
+      address: '8.8.8.8',
+      port: 52341,
+      source: 'nethernet',
+      candidateType: 'srflx'
+    }),
+    createSocket: () => socket
+  });
+  client.emit('message', Buffer.from([0x00, 0x01]), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.connected, {port: 52341, address: '8.8.8.8'});
+});
+
+test('UDP relay does not trust a client-supplied NetherNet source marker', async () => {
+  const client = new FakeClient();
+  let opened = false;
+  attachUdpProxy(client, {
+    createSocket: () => { opened = true; return new FakeSocket(); }
+  });
+  client.emit('message', Buffer.from(JSON.stringify({
+    host: 'mc.example.net', address: '8.8.8.8', port: 52341, source: 'nethernet'
+  })), false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(opened, false);
+  assert.equal(client.closeInfo?.code, 1008);
+});

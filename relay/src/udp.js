@@ -151,9 +151,11 @@ export function attachUdpProxy(client, {
     touch();
   };
 
-  const configure = async target => {
-    log('udp.destination_resolving', {hostname: target?.host || null, hasPinnedAddress: Boolean(target?.address), port: target?.port || null});
-    const resolved = await resolveUdpTarget(target, lookup, {allowedHosts, allowedPorts});
+  const configure = async (target, trustedNetherNetCandidate = false) => {
+    log('udp.destination_resolving', {hostname: target?.host || null, hasPinnedAddress: Boolean(target?.address), port: target?.port || null,
+      source: trustedNetherNetCandidate ? 'nethernet-sdp' : 'configured'});
+    const candidatePorts = trustedNetherNetCandidate ? [...allowedPorts, String(target?.port)] : allowedPorts;
+    const resolved = await resolveUdpTarget(target, lookup, {allowedHosts, allowedPorts: candidatePorts});
     if (closed || client.readyState !== client.OPEN) return;
     log('udp.destination_resolved', {hostname: resolved.host, address: resolved.address, port: resolved.port});
     socket = createSocket('udp4');
@@ -191,7 +193,7 @@ export function attachUdpProxy(client, {
       log('udp.first_datagram', {bytes: bytes.length});
       configuring = true;
       if (!queueDatagram(bytes)) return;
-      Promise.resolve().then(resolveDestination).then(configure).catch(error => {
+      Promise.resolve().then(resolveDestination).then(target => configure(target, target?.source === 'nethernet')).catch(error => {
         const reason = 'UDP destination unavailable: ' + String(error?.message || error).slice(0, 80);
         fail(1008, reason);
       });

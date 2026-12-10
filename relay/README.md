@@ -50,3 +50,10 @@ The current guest ABI does not provide the destination port to the browser glue,
 
 
 NetherNet signaling diagnostics recognize `GET /v1/join` and `POST /v1/join/:networkId`. They log HTTP status, server metadata fields, SDP candidate counts/types/ports, fingerprint counts, and data-channel media markers. They do not log NetworkIDs, SDP bodies, identity assertions, or candidate IP addresses.
+
+
+## NetherNet candidate routing
+
+When a valid runtime session performs POST /v1/join/:networkId with an SDP offer, the relay marks that session as awaiting the signaling answer. It parses UDP ICE candidates from a successful SDP answer and selects the highest-priority public IPv4 candidate whose address also appears in the signaling hostname's DNS results. The session's UDP bridge then uses that candidate's advertised port. Candidate ports are admitted only through this validated signaling path; ordinary DNS/RakNet traffic continues to use the configured port policy and defaults to 19132.
+
+This is deliberately a partial transport step, not a claim of complete NetherNet support. The current guest UDP ABI still exposes one opaque datagram stream. Full compatibility also requires verifying that the guest produces a reachable client ICE candidate and correctly implements NetherNet's two data channels and message framing. If no safe server candidate matches the signaling hostname, the relay falls back to the existing DNS destination and port 19132.

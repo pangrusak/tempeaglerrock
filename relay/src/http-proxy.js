@@ -35,22 +35,37 @@ function parseHeaders(lines) {
 }
 
 
-function summarizeNetherNetSdp(value) {
+export function extractNetherNetCandidates(value) {
   const text = typeof value === 'string' ? value : '';
-  const candidateTypes = new Set();
-  const candidatePorts = new Set();
-  let candidateCount = 0;
+  const candidates = [];
   for (const line of text.split(/\r?\n/)) {
     if (!line.startsWith('a=candidate:')) continue;
     const fields = line.slice(2).trim().split(/\s+/);
-    if (fields[6] === 'typ' && fields[7]) candidateTypes.add(fields[7]);
+    if (fields.length < 8 || fields[6] !== 'typ') continue;
+    const priority = Number(fields[3]);
     const port = Number(fields[5]);
-    if (Number.isInteger(port) && port >= 1 && port <= 65535) candidatePorts.add(port);
-    candidateCount++;
+    const transport = String(fields[2] || '').toLowerCase();
+    if (transport !== 'udp' || !Number.isSafeInteger(priority) || priority < 0 ||
+        !Number.isInteger(port) || port < 1 || port > 65535 || !fields[4]) continue;
+    candidates.push({
+      address: fields[4],
+      port,
+      priority,
+      type: String(fields[7]).toLowerCase(),
+      transport
+    });
   }
+  return candidates;
+}
+
+function summarizeNetherNetSdp(value) {
+  const text = typeof value === 'string' ? value : '';
+  const candidates = extractNetherNetCandidates(text);
+  const candidateTypes = new Set(candidates.map(candidate => candidate.type));
+  const candidatePorts = new Set(candidates.map(candidate => candidate.port));
   const sctpPortMatch = text.match(/^a=sctp-port:(\d+)$/m);
   return {
-    candidateCount,
+    candidateCount: candidates.length,
     candidateTypes: [...candidateTypes].sort(),
     candidatePorts: [...candidatePorts].sort((a, b) => a - b),
     fingerprintCount: (text.match(/^a=fingerprint:/gm) || []).length,
@@ -74,7 +89,7 @@ function validateUrl(raw, allowedHosts) {
   return url;
 }
 
-export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = fetch, logger = () => {}} = {}) {
+export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = fetch, logger = () => {}, onNetherNetOffer = null, onNetherNetAnswer = null} = {}) {
   const startedAt = Date.now();
   let hostname = null, method = null, signalingDetails = {};
   try {
@@ -100,6 +115,13 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
       : {};
     logger('http.upstream_start', {method, hostname, ...signalingDetails});
     if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
+    const networkSession = request.headers.get('x-cronus-session') || '';
+    const isNetherNetOffer = method === 'POST' && /^\/v1\/join\/[^/]+\/?$/.test(url.pathname) &&
+      requestContentType?.toLowerCase() === 'application/sdp' && sessionValid;
+    if (isNetherNetOffer && typeof onNetherNetOffer === 'function') {
+      try { await onNetherNetOffer({session: networkSession, hostname}); }
+      catch (error) { logger('nethernet.offer_tracking_error', {name: error?.name || 'Error'}); }
+    }
     // Never let fetch follow an unchecked redirect to a different destination.
     // The guest can inspect Location and issue a new request, which is revalidated here.
     const upstream = await fetchImpl(url.toString(), {method, headers, body, redirect: 'manual'});
@@ -109,7 +131,27 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     const responseContentType = upstream.headers.get('content-type');
     let responseDetails = {};
     if (isNetherNetSignaling && responseContentType?.toLowerCase().includes('application/sdp')) {
-      responseDetails.responseSdp = summarizeNetherNetSdp(new TextDecoder('utf-8', {fatal: false}).decode(bytes));
+      const responseSdp = new TextDecoder('utf-8', {fatal: false}).decode(bytes);
+      responseDetails.responseSdp = summarizeNetherNetSdp(responseSdp);
+      if (isNetherNetOffer && upstream.status >= 200 && upstream.status < 300 && typeof onNetherNetAnswer === 'function') {
+        try {
+          const route = await onNetherNetAnswer({
+            session: networkSession,
+            hostname,
+            candidates: extractNetherNetCandidates(responseSdp)
+          });
+          if (route && typeof route === 'object') {
+            responseDetails.udpCandidateRoute = {
+              accepted: route.accepted === true,
+              reason: typeof route.reason === 'string' ? route.reason.slice(0, 80) : null,
+              candidateType: typeof route.candidateType === 'string' ? route.candidateType : null,
+              port: Number.isInteger(route.port) ? route.port : null
+            };
+          }
+        } catch (error) {
+          logger('nethernet.answer_tracking_error', {name: error?.name || 'Error'});
+        }
+      }
     } else if (isNetherNetSignaling && url.pathname === '/v1/join' && responseContentType?.toLowerCase().includes('application/json')) {
       try {
         const metadata = JSON.parse(new TextDecoder('utf-8', {fatal: false}).decode(bytes));
