@@ -1430,6 +1430,7 @@ window.cronusProgram = (async () => {
   const proxy = q.get("proxy");
   const base = new URL(proxy ? proxy.replace(/\/?$/, "/") : ".", location.href).href;
   const netSession = crypto.randomUUID();
+  const sessionLiteral = JSON.stringify(netSession);
   const shared = { base, netSession, offline: proxy === "", groups: names.map((name) => groups[name]), musicUrl: music && music.url,
     extraUrl: extraWarm && extraWarm[0] };
   say(shared.offline ? "playing offline: no network proxy" : `network through ${base}__cronus/`);
@@ -1513,9 +1514,11 @@ window.cronusProgram = (async () => {
   const httpFrom = 'x.setRequestHeader("x-cronus-headers", b64(UTF8ToString(headers)));';
   if (!glue.includes(udpFrom) || !glue.includes(dnsFrom) || !glue.includes(httpFrom)) throw new Error(`${program}.js network bridge no longer matches the expected UDP/DNS/HTTP ABI`);
   const patchedGlue = glue
-    .replace(udpFrom, 'var relay = new URL(scriptDirectory + "__cronus/udp?session=" + encodeURIComponent(self.cronusNetSession || ""), location.href);')
-    .replace(dnsFrom, 'x.open("GET", scriptDirectory + "__cronus/dns?v6=" + v6 + "&name=" + encodeURIComponent(UTF8ToString(name)) + "&session=" + encodeURIComponent(self.cronusNetSession || ""), false);')
-    .replace(httpFrom, httpFrom + '\n    x.setRequestHeader("x-cronus-session", self.cronusNetSession || "");');
+    // Embed the same per-runtime ID into the generated bridge. Some Cronus
+    // networking calls run in worker realms where page globals are not shared.
+    .replace(udpFrom, `var relay = new URL(scriptDirectory + "__cronus/udp?session=" + encodeURIComponent(${sessionLiteral}), location.href);`)
+    .replace(dnsFrom, `x.open("GET", scriptDirectory + "__cronus/dns?v6=" + v6 + "&name=" + encodeURIComponent(UTF8ToString(name)) + "&session=" + encodeURIComponent(${sessionLiteral}), false);`)
+    .replace(httpFrom, `x.setRequestHeader("x-cronus-headers", b64(UTF8ToString(headers) + "\\nx-cronus-session: " + ${sessionLiteral}));\n    x.setRequestHeader("x-cronus-session", ${sessionLiteral});`);
   markBoot('index_ready');
   bootMetrics.counts.packedEntries = packed;
   bootMetrics.marks.index_build_ms = Math.round(performance.now() - t0);
