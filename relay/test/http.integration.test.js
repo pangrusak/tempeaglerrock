@@ -279,3 +279,41 @@ test('extracts UDP ICE candidates without accepting malformed or TCP candidates'
     {address: '203.0.113.12', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
   ]);
 });
+
+
+test('NetherNet signaling accepts SDP content types with charset parameters', async () => {
+  const session = '12345678-1234-4abc-8def-1234567890ab';
+  let offerTracked = false;
+  let answerTracked = false;
+  const request = new Request('http://relay/__cronus/http', {
+    method: 'POST',
+    headers: {
+      'x-cronus-method': 'POST',
+      'x-cronus-url': Buffer.from('https://join.example:19132/v1/join/network-123').toString('base64'),
+      'x-cronus-headers': Buffer.from('Content-Type: application/sdp; charset=utf-8').toString('base64'),
+      'x-cronus-session': session
+    },
+    body: 'v=0'
+  });
+  const response = await handleHttpProxy(request, {
+    logger: () => {},
+    onNetherNetOffer: async context => {
+      offerTracked = context.session === session && context.hostname === 'join.example';
+    },
+    onNetherNetAnswer: async context => {
+      answerTracked = context.session === session && context.candidates.length === 1 &&
+        context.candidates[0].port === 52341;
+      return {accepted: true, candidateType: 'srflx', port: 52341, authorization: 'signaling-dns'};
+    },
+    fetchImpl: async () => new Response([
+      'v=0',
+      'a=candidate:1 1 udp 1694498815 203.0.113.12 52341 typ srflx'
+    ].join('\n'), {
+      status: 200,
+      headers: {'content-type': 'application/sdp; charset=utf-8'}
+    })
+  });
+  assert.equal(response.headers.get('x-cronus-status'), '200');
+  assert.equal(offerTracked, true);
+  assert.equal(answerTracked, true);
+});
