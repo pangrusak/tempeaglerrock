@@ -116,3 +116,24 @@ test('wildcard CORS permits arbitrary origins and legacy allowed-origins variabl
     assert.equal(response.headers.get('access-control-allow-origin'), 'https://arbitrary-game.example');
   });
 });
+
+test('wildcard CORS also permits WebSocket upgrades from arbitrary origins', async () => {
+  let attached = false;
+  await withServer({
+    env: {CRONUS_ALLOWED_ORIGINS: '*', CRONUS_WS_ALLOWED_HOSTS: '*'},
+    attachProxyImpl(client, options) {
+      attached = options.allowedHosts.includes('*');
+      client.close(1000, 'test complete');
+    }
+  }, async (base) => {
+    const ws = new WebSocket(base.replace(/^http/, 'ws') + '/__cronus/ws', {
+      headers: {Origin: 'https://arbitrary-game.example'}
+    });
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    await new Promise(resolve => ws.once('close', resolve));
+    assert.equal(attached, true);
+  });
+});
