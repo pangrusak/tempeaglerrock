@@ -25,6 +25,17 @@ test('requires an exact host allowlist entry', async () => {
   await assert.rejects(validateDestination('wss://example.com.evil.test', publicLookup, allowed));
 });
 
+test('wildcard permits arbitrary public WebSocket hostnames', async () => {
+  const result = await validateDestination('wss://arbitrary.public.example/socket', publicLookup, ['*']);
+  assert.equal(result.url.hostname, 'arbitrary.public.example');
+  assert.equal(result.address, '93.184.216.34');
+});
+
+test('wildcard does not bypass public-address validation', async () => {
+  await assert.rejects(validateDestination('ws://127.0.0.1', publicLookup, ['*']), /non-public/);
+  await assert.rejects(validateDestination('wss://private.example', async () => [{address: '10.0.0.1', family: 4}], ['*']), /non-public/);
+});
+
 test('rejects non-websocket, credentialed, and private destinations while preserving URL paths', async () => {
   await assert.rejects(validateDestination('https://example.com', publicLookup, allowed));
   await assert.rejects(validateDestination('wss://u:p@example.com', publicLookup, allowed));
