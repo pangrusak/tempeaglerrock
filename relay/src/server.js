@@ -14,7 +14,9 @@ function csv(value) {
 export function createRelayServer({env = process.env, attachProxyImpl = attachProxy, attachUdpProxyImpl = attachUdpProxy, httpProxyImpl = handleNodeHttpProxy} = {}) {
   const allowedHosts = csv(env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
   const httpAllowedHosts = csv(env.CRONUS_HTTP_ALLOWED_HOSTS || env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
-  const allowedOrigins = new Set(csv(env.CRONUS_CORS_ORIGINS ?? env.CRONUS_ALLOWED_ORIGINS ?? 'https://eaglerrock.vercel.app'));\n  const udpAllowedHosts = csv(env.CRONUS_UDP_ALLOWED_HOSTS ?? '*');\n  const udpAllowedPorts = csv(env.CRONUS_UDP_ALLOWED_PORTS ?? '19132');
+  const allowedOrigins = new Set(csv(env.CRONUS_CORS_ORIGINS ?? env.CRONUS_ALLOWED_ORIGINS ?? 'https://eaglerrock.vercel.app'));
+  const udpAllowedHosts = csv(env.CRONUS_UDP_ALLOWED_HOSTS ?? '*');
+  const udpAllowedPorts = csv(env.CRONUS_UDP_ALLOWED_PORTS ?? '19132');
 
   function applyCors(request, response) {
     const origin = request.headers.origin;
@@ -74,7 +76,10 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
 
     const origin = request.headers.origin;
     if (origin && !allowedOrigins.has(origin)) {
-      socket.write('HTTP/1.1 403 Forbidden\\r\\nConnection: close\\r\\n\\r\\n');
+      socket.write('HTTP/1.1 403 Forbidden\\r\
+Connection: close\\r\
+\\r\
+');
       return socket.destroy();
     }
 
@@ -87,7 +92,10 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
     }
 
     if (!allowedHosts.length) {
-      socket.write('HTTP/1.1 503 Service Unavailable\\r\\nConnection: close\\r\\n\\r\\n');
+      socket.write('HTTP/1.1 503 Service Unavailable\\r\
+Connection: close\\r\
+\\r\
+');
       return socket.destroy();
     }
     wss.handleUpgrade(request, socket, head, client => attachProxyImpl(client, {allowedHosts}));
