@@ -114,6 +114,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
           requestBytes: body?.byteLength || 0, ...(requestText ? {requestSdp: summarizeNetherNetSdp(requestText)} : {})}
       : {};
     logger('http.upstream_start', {method, hostname, ...signalingDetails});
+    if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
     const networkSession = request.headers.get('x-cronus-session') || '';
     const isNetherNetOffer = method === 'POST' && /^\/v1\/join\/[^/]+\/?$/.test(url.pathname) &&
       requestContentType?.toLowerCase() === 'application/sdp' && sessionValid;
@@ -121,7 +122,6 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
       try { await onNetherNetOffer({session: networkSession, hostname}); }
       catch (error) { logger('nethernet.offer_tracking_error', {name: error?.name || 'Error'}); }
     }
-    if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
     // Never let fetch follow an unchecked redirect to a different destination.
     // The guest can inspect Location and issue a new request, which is revalidated here.
     const upstream = await fetchImpl(url.toString(), {method, headers, body, redirect: 'manual'});
