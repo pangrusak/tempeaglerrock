@@ -13,8 +13,8 @@ const trustedExactHosts = new Set([
   'play.galaxite.net'
 ]);
 
-function decode(value, label) {
-  if (typeof value !== 'string' || !value || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error(`invalid ${label}`);
+function decode(value, label, allowEmpty = false) {
+  if (typeof value !== 'string' || (!allowEmpty && !value) || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error(`invalid ${label}`);
   return Buffer.from(value, 'base64').toString('utf8');
 }
 
@@ -51,7 +51,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     const method = request.headers.get('x-cronus-method');
     if (!allowedMethods.has(method)) throw new Error('invalid method');
     const url = validateUrl(decode(request.headers.get('x-cronus-url'), 'URL'), allowedHosts);
-    const headers = parseHeaders(decode(request.headers.get('x-cronus-headers') || '', 'headers'));
+    const headers = parseHeaders(decode(request.headers.get('x-cronus-headers') ?? '', 'headers', true));
     const body = method === 'GET' || method === 'HEAD' ? undefined : await request.arrayBuffer();
     if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
     // Never let fetch follow an unchecked redirect to a different destination.
