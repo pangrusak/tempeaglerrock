@@ -35,6 +35,10 @@ function parseHeaders(lines) {
 }
 
 
+function mediaType(value) {
+  return String(value || '').split(';', 1)[0].trim().toLowerCase();
+}
+
 export function extractNetherNetCandidates(value) {
   const text = typeof value === 'string' ? value : '';
   const candidates = [];
@@ -105,8 +109,9 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
       ? (url.pathname === '/v1/join' ? '/v1/join' : '/v1/join/:networkId')
       : undefined;
     const requestContentType = Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type')?.[1] || null;
+    const requestMediaType = mediaType(requestContentType);
     const sessionValid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers.get('x-cronus-session') || '');
-    const requestText = isNetherNetSignaling && requestContentType?.toLowerCase() === 'application/sdp' && body
+    const requestText = isNetherNetSignaling && requestMediaType === 'application/sdp' && body
       ? new TextDecoder('utf-8', {fatal: false}).decode(body)
       : '';
     signalingDetails = isNetherNetSignaling
@@ -117,7 +122,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
     const networkSession = request.headers.get('x-cronus-session') || '';
     const isNetherNetOffer = method === 'POST' && /^\/v1\/join\/[^/]+\/?$/.test(url.pathname) &&
-      requestContentType?.toLowerCase() === 'application/sdp' && sessionValid;
+      requestMediaType === 'application/sdp' && sessionValid;
     if (isNetherNetOffer && typeof onNetherNetOffer === 'function') {
       try { await onNetherNetOffer({session: networkSession, hostname}); }
       catch (error) { logger('nethernet.offer_tracking_error', {name: error?.name || 'Error'}); }
@@ -129,8 +134,9 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     upstream.headers.forEach((value, name) => responseHeaders.push(`${name}: ${value}`));
     const bytes = new Uint8Array(await upstream.arrayBuffer());
     const responseContentType = upstream.headers.get('content-type');
+    const responseMediaType = mediaType(responseContentType);
     let responseDetails = {};
-    if (isNetherNetSignaling && responseContentType?.toLowerCase().includes('application/sdp')) {
+    if (isNetherNetSignaling && responseMediaType === 'application/sdp') {
       const responseSdp = new TextDecoder('utf-8', {fatal: false}).decode(bytes);
       responseDetails.responseSdp = summarizeNetherNetSdp(responseSdp);
       if (isNetherNetOffer && upstream.status >= 200 && upstream.status < 300 && typeof onNetherNetAnswer === 'function') {
@@ -153,7 +159,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
           logger('nethernet.answer_tracking_error', {name: error?.name || 'Error'});
         }
       }
-    } else if (isNetherNetSignaling && url.pathname === '/v1/join' && responseContentType?.toLowerCase().includes('application/json')) {
+    } else if (isNetherNetSignaling && url.pathname === '/v1/join' && responseMediaType === 'application/json') {
       try {
         const metadata = JSON.parse(new TextDecoder('utf-8', {fatal: false}).decode(bytes));
         responseDetails.serverMetadata = {
