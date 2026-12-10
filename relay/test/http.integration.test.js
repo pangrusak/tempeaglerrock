@@ -301,7 +301,7 @@ test('NetherNet signaling accepts SDP content types with charset parameters', as
       offerTracked = context.session === session && context.hostname === 'join.example';
     },
     onNetherNetAnswer: async context => {
-      answerTracked = context.session === session && context.candidates.length === 1 &&
+      answerTracked = context.session === session && context.secure === true && context.candidates.length === 1 &&
         context.candidates[0].port === 52341;
       return {accepted: true, candidateType: 'srflx', port: 52341, authorization: 'signaling-dns'};
     },
