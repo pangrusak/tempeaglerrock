@@ -54,6 +54,15 @@ export function createRelayServer({
     return true;
   }
 
+  function destinationForGuest(target) {
+    const destination = {host: target.host, address: target.address, port: target.port};
+    if (target.source === 'nethernet') {
+      destination.source = 'nethernet';
+      destination.candidateType = target.candidateType;
+    }
+    return destination;
+  }
+
   function notifyDnsWaiters(session, target) {
     const waiters = dnsWaiters.get(session);
     if (waiters) for (const notify of [...waiters]) notify(target);
@@ -134,10 +143,7 @@ export function createRelayServer({
     const pendingUntil = netherNetPending.get(session) || 0;
     if (pendingUntil && pendingUntil <= Date.now()) netherNetPending.delete(session);
     if (current && current.expiresAt > Date.now() && !netherNetPending.has(session)) {
-      return Promise.resolve({
-        host: current.host, address: current.address, port: current.port,
-        source: current.source, candidateType: current.candidateType
-      });
+      return Promise.resolve(destinationForGuest(current));
     }
     if (current && current.expiresAt <= Date.now()) dnsSessions.delete(session);
     return new Promise((resolveTarget, reject) => {
@@ -150,10 +156,7 @@ export function createRelayServer({
       };
       const notify = target => {
         cleanup();
-        resolveTarget({
-          host: target.host, address: target.address, port: target.port,
-          source: target.source, candidateType: target.candidateType
-        });
+        resolveTarget(destinationForGuest(target));
       };
       waiters.add(notify);
       dnsWaiters.set(session, waiters);
@@ -161,8 +164,7 @@ export function createRelayServer({
         cleanup();
         const fallback = dnsSessions.get(session);
         if (fallback && fallback.expiresAt > Date.now()) {
-          resolveTarget({host: fallback.host, address: fallback.address, port: fallback.port,
-            source: fallback.source, candidateType: fallback.candidateType});
+          resolveTarget(destinationForGuest(fallback));
         } else {
           reject(new Error('no DNS destination was observed for this UDP session'));
         }
