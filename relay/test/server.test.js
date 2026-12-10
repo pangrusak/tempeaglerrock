@@ -32,7 +32,7 @@ test('HTTP CORS preflight permits only the configured game origin and ABI header
     assert.equal(response.status, 204);
     assert.equal(response.headers.get('access-control-allow-origin'), 'https://eaglerrock.vercel.app');
     assert.match(response.headers.get('access-control-allow-headers'), /x-cronus-url/i);
-    assert.equal(response.headers.get('access-control-allow-methods'), 'POST, OPTIONS');
+    assert.equal(response.headers.get('access-control-allow-methods'), 'GET, POST, OPTIONS');
   });
 });
 
