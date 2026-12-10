@@ -71,12 +71,16 @@ export function createRelayServer({
   function publishDnsDestination(session, hostname, addresses) {
     if (!SESSION_PATTERN.test(session || '') || !addresses.length) return;
     const current = dnsSessions.get(session);
-    if (current?.source === 'nethernet' && current.expiresAt > Date.now() && addresses.includes(current.address)) return;
+    // Keep an authenticated NetherNet candidate until the UDP socket consumes it.
+    // The guest also performs background DNS lookups for featured servers; those must not
+    // silently retarget an in-flight join to whichever hostname happened to resolve last.
+    if (current?.source === 'nethernet' && current.expiresAt > Date.now() && !current.consumed) return;
     const target = {
       host: hostname,
       address: addresses[0],
       port: udpDefaultPort,
       source: 'dns',
+      consumed: false,
       expiresAt: Date.now() + DNS_SESSION_TTL_MS
     };
     dnsSessions.delete(session);
@@ -87,6 +91,8 @@ export function createRelayServer({
 
   function markNetherNetPending(session) {
     if (!SESSION_PATTERN.test(session || '')) return;
+    const current = dnsSessions.get(session);
+    if (current?.source === 'nethernet') dnsSessions.delete(session);
     netherNetPending.delete(session);
     netherNetPending.set(session, Date.now() + dnsSessionWaitMs + 15000);
     while (netherNetPending.size > MAX_DNS_SESSIONS) netherNetPending.delete(netherNetPending.keys().next().value);
@@ -155,6 +161,7 @@ export function createRelayServer({
     const pendingUntil = netherNetPending.get(session) || 0;
     if (pendingUntil && pendingUntil <= Date.now()) netherNetPending.delete(session);
     if (current && current.expiresAt > Date.now() && !netherNetPending.has(session)) {
+      if (current.source === 'nethernet') current.consumed = true;
       return Promise.resolve(destinationForGuest(current));
     }
     if (current && current.expiresAt <= Date.now()) dnsSessions.delete(session);
@@ -168,6 +175,7 @@ export function createRelayServer({
       };
       const notify = target => {
         cleanup();
+        if (target.source === 'nethernet') target.consumed = true;
         resolveTarget(destinationForGuest(target));
       };
       waiters.add(notify);
