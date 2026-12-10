@@ -98,9 +98,9 @@ export function createRelayServer({
     }
     const resolvedAddresses = net.isIPv4(hostname) ? [hostname] : await resolveDnsImpl(hostname, 0);
     const dnsSet = new Set(resolvedAddresses);
-    const normalizedHostname = hostname.toLowerCase().replace(/\\.$/, '');
+    const normalizedHostname = hostname.toLowerCase().replace(/\.$/, '');
     const explicitlyAllowedHost = udpAllowedHosts.some(item =>
-      item !== '*' && String(item).toLowerCase().replace(/\\.$/, '') === normalizedHostname
+      item !== '*' && String(item).toLowerCase().replace(/\.$/, '') === normalizedHostname
     );
     const ordered = [...candidates].sort((a, b) => b.priority - a.priority);
     for (const candidate of ordered) {
