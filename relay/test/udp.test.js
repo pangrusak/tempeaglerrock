@@ -88,3 +88,18 @@ test('UDP explicit host and port policies reject destinations outside configurat
   await assert.rejects(resolveUdpTarget({host: 'other.example', port: 19132}, lookup, {allowedHosts: ['mc.example'], allowedPorts: ['19132']}), /not allowlisted/);
   await assert.rejects(resolveUdpTarget({host: 'mc.example', port: 20000}, lookup, {allowedHosts: ['mc.example'], allowedPorts: ['19132']}), /port not allowlisted/);
 });
+
+test('UDP relay accepts the first raw guest datagram and resolves its target from the DNS session', async () => {
+  const client = new FakeClient();
+  const socket = new FakeSocket();
+  attachUdpProxy(client, {
+    resolveDestination: async () => ({host: 'mc.example.net', address: '8.8.8.8', port: 19132}),
+    lookup: async () => [{address: '8.8.8.8', family: 4}],
+    createSocket: () => socket
+  });
+  const firstPacket = Buffer.from([0x01, 0x00, 0xff, 0x7f]);
+  client.emit('message', firstPacket, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.connected, {port: 19132, address: '8.8.8.8'});
+  assert.deepEqual(socket.sent, [firstPacket]);
+});
