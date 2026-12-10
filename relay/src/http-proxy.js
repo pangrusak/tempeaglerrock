@@ -46,11 +46,15 @@ function validateUrl(raw, allowedHosts) {
   return url;
 }
 
-export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = fetch} = {}) {
+export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = fetch, logger = () => {}} = {}) {
+  const startedAt = Date.now();
+  let hostname = null, method = null;
   try {
-    const method = request.headers.get('x-cronus-method');
+    method = request.headers.get('x-cronus-method');
     if (!allowedMethods.has(method)) throw new Error('invalid method');
     const url = validateUrl(decode(request.headers.get('x-cronus-url'), 'URL'), allowedHosts);
+    hostname = url.hostname;
+    logger('http.upstream_start', {method, hostname});
     const headers = parseHeaders(decode(request.headers.get('x-cronus-headers') ?? '', 'headers', true));
     const body = method === 'GET' || method === 'HEAD' ? undefined : await request.arrayBuffer();
     if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
@@ -60,6 +64,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     const responseHeaders = [];
     upstream.headers.forEach((value, name) => responseHeaders.push(`${name}: ${value}`));
     const bytes = new Uint8Array(await upstream.arrayBuffer());
+    logger('http.upstream_response', {method, hostname, status: upstream.status, bytes: bytes.byteLength, durationMs: Date.now() - startedAt});
     return new Response(bytes, {
       status: 200,
       headers: {'x-cronus-status': String(upstream.status), 'x-cronus-headers': Buffer.from(responseHeaders.join('\n')).toString('base64')}
@@ -67,13 +72,10 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
   } catch (error) {
     // Fetch errors often wrap the useful socket/TLS/DNS failure in error.cause.
     // Log only diagnostic fields: never request headers, bodies, or credentials.
-    console.error('[cronus:http] upstream request failed', {
-      name: error?.name || 'Error',
-      message: error?.message || 'unknown error',
-      causeName: error?.cause?.name || null,
-      causeCode: error?.cause?.code || null,
-      causeMessage: error?.cause?.message || null
-    });
+    logger('http.upstream_error', {method, hostname, durationMs: Date.now() - startedAt,
+      name: error?.name || 'Error', message: String(error?.message || 'unknown error').slice(0, 160),
+      causeName: error?.cause?.name || null, causeCode: error?.cause?.code || null,
+      causeMessage: String(error?.cause?.message || '').slice(0, 160)});
     return new Response(String(error.message || error), {status: 400, headers: {'x-cronus-error': String(error.message || error)}});
   }
 }
