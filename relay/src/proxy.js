@@ -71,10 +71,32 @@ export function attachProxy(client, {
       let setup;
       try {
         setup = JSON.parse(bytes.toString('utf8'));
-        const headerNames = setup?.headers && typeof setup.headers === 'object' && !Array.isArray(setup.headers)
-          ? Object.keys(setup.headers).slice(0, 16).map(key => String(key).slice(0, 80).replace(/[^\\x21-\\x7E]/g, '?'))
-          : [];
-        logger('proxy.setup_received', {hasUrl: typeof setup?.url === 'string', headerCount: Object.keys(setup?.headers || {}).length, headerNames});
+        const rawHeaders = setup?.headers;
+        const headerNames = Array.isArray(rawHeaders)
+          ? rawHeaders.slice(0, 16).map(entry => {
+              const candidate = Array.isArray(entry) ? entry[0] :
+                entry && typeof entry === 'object' ? (entry.name ?? entry.key) : null;
+              return typeof candidate === 'string'
+                ? candidate.slice(0, 80).replace(/[^\x21-\x7E]/g, '?')
+                : `<${Array.isArray(entry) ? 'pair' : typeof entry}>`;
+            })
+          : rawHeaders && typeof rawHeaders === 'object'
+            ? Object.keys(rawHeaders).slice(0, 16).map(key => String(key).slice(0, 80).replace(/[^\x21-\x7E]/g, '?'))
+            : [];
+        const headerShape = Array.isArray(rawHeaders)
+          ? rawHeaders.slice(0, 8).map(entry => Array.isArray(entry)
+              ? `pair:${entry.length}:${typeof entry[0]}:${typeof entry[1]}`
+              : entry && typeof entry === 'object'
+                ? `object:${Object.keys(entry).slice(0, 8).join(',')}`
+                : typeof entry)
+          : rawHeaders === null ? 'null' : typeof rawHeaders;
+        logger('proxy.setup_received', {
+          hasUrl: typeof setup?.url === 'string',
+          headerCount: Array.isArray(rawHeaders) ? rawHeaders.length : Object.keys(rawHeaders || {}).length,
+          headerContainer: Array.isArray(rawHeaders) ? 'array' : typeof rawHeaders,
+          headerShape,
+          headerNames
+        });
         await connect(setup?.url, setup?.headers);
       } catch (error) {
         logger('proxy.setup_error', {name: error?.name, code: error?.code, message: String(error?.message || '').slice(0, 120)});
