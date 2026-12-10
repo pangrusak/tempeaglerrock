@@ -51,7 +51,7 @@ export async function resolveUdpTarget({host, port}, lookup = dns.lookup) {
   if (!ipv4.length || ipv4.some(record => !isPublicIPv4(record.address))) {
     throw new Error('UDP destination must resolve only to public IPv4 addresses');
   }
-  return {host: hostname, address: ipv4[0].address, port: 19132};
+  return {host: hostname, address: ipv4[0].address, port: destinationPort};
 }
 
 export function attachUdpProxy(client, {
@@ -116,7 +116,7 @@ export function attachUdpProxy(client, {
   };
 
   const configure = async target => {
-    const resolved = await resolveUdpTarget(target, lookup);
+    const resolved = await resolveUdpTarget(target, lookup, {allowedHosts, allowedPorts});
     if (closed || client.readyState !== client.OPEN) return;
     socket = createSocket('udp4');
     socket.on('error', () => fail(1011, 'UDP socket failure'));
