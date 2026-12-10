@@ -48,13 +48,13 @@ test('rejects malformed, duplicate, excessive, and unapproved header pairs', () 
 test('reports rejected header metadata without exposing header values', () => {
   const rejected = [];
   assert.throws(() => sanitizeHeaders([
-    ['Authorization', 'x'.repeat(513)]
+    ['Authorization', 'x'.repeat(8193)]
   ], details => rejected.push(details)), /header not allowed/);
   assert.deepEqual(rejected, [{
     headerName: 'Authorization',
     reason: 'value_too_long',
     valueType: 'string',
-    valueLength: 513
+    valueLength: 8193
   }]);
   assert.equal(JSON.stringify(rejected).includes('x'.repeat(20)), false);
 });
@@ -90,4 +90,12 @@ test('rejects non-websocket, credentialed, and private destinations while preser
 test('rejects unsafe headers', () => {
   assert.throws(() => sanitizeHeaders({'x-forwarded-for': '127.0.0.1'}));
   assert.throws(() => sanitizeHeaders({Authorization: 'x\r\nInjected: y'}));
+});
+
+
+test('accepts real-world Xbox authorization headers while enforcing the 8 KiB ceiling', () => {
+  const token = 'x'.repeat(2515);
+  assert.equal(sanitizeHeaders([['Authorization', token]]).Authorization.length, 2515);
+  assert.equal(sanitizeHeaders([['Authorization', 'x'.repeat(8192)]]).Authorization.length, 8192);
+  assert.throws(() => sanitizeHeaders([['Authorization', 'x'.repeat(8193)]]), /header not allowed/);
 });
