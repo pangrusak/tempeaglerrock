@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
 import {attachProxy} from './proxy.js';
 import {handleNodeHttpProxy} from './http-proxy.js';
 import {resolveDns} from './dns.js';
-import {attachUdpProxy} from './udp.js';
+import {attachUdpProxy, resolveUdpTarget} from './udp.js';
 
 function csv(value) {
   return String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
@@ -34,6 +34,7 @@ export function createRelayServer({
     ? configuredUdpPort : 19132;
   const dnsSessions = new Map();
   const dnsWaiters = new Map();
+  const netherNetPending = new Map();
 
   function originAllowed(origin) {
     return !origin || allowedOrigins.has('*') || allowedOrigins.has(origin);
@@ -52,27 +53,90 @@ export function createRelayServer({
     return true;
   }
 
+  function notifyDnsWaiters(session, target) {
+    const waiters = dnsWaiters.get(session);
+    if (waiters) for (const notify of [...waiters]) notify(target);
+  }
+
   function publishDnsDestination(session, hostname, addresses) {
     if (!SESSION_PATTERN.test(session || '') || !addresses.length) return;
+    const current = dnsSessions.get(session);
+    if (current?.source === 'nethernet' && current.expiresAt > Date.now()) return;
     const target = {
       host: hostname,
       address: addresses[0],
       port: udpDefaultPort,
+      source: 'dns',
       expiresAt: Date.now() + DNS_SESSION_TTL_MS
     };
     dnsSessions.delete(session);
     dnsSessions.set(session, target);
     while (dnsSessions.size > MAX_DNS_SESSIONS) dnsSessions.delete(dnsSessions.keys().next().value);
-    const waiters = dnsWaiters.get(session);
-    if (waiters) for (const notify of [...waiters]) notify(target);
+    if (!netherNetPending.has(session)) notifyDnsWaiters(session, target);
+  }
+
+  function markNetherNetPending(session) {
+    if (!SESSION_PATTERN.test(session || '')) return;
+    const current = dnsSessions.get(session);
+    if (current?.source === 'nethernet') dnsSessions.delete(session);
+    netherNetPending.set(session, Date.now() + dnsSessionWaitMs + 15000);
+  }
+
+  async function publishNetherNetCandidate({session, hostname, candidates}) {
+    if (!SESSION_PATTERN.test(session || '') || !Array.isArray(candidates) || !candidates.length) {
+      return {accepted: false, reason: 'no-session-or-candidates'};
+    }
+    const resolvedAddresses = await resolveDnsImpl(hostname, 0);
+    const dnsSet = new Set(resolvedAddresses);
+    const ordered = [...candidates].sort((a, b) => b.priority - a.priority);
+    for (const candidate of ordered) {
+      if (!dnsSet.has(candidate.address)) continue;
+      try {
+        const resolved = await resolveUdpTarget(
+          {host: hostname, address: candidate.address, port: candidate.port},
+          undefined,
+          {allowedHosts: udpAllowedHosts, allowedPorts: [String(candidate.port)]}
+        );
+        const target = {
+          ...resolved,
+          source: 'nethernet',
+          candidateType: candidate.type,
+          expiresAt: Date.now() + DNS_SESSION_TTL_MS
+        };
+        dnsSessions.delete(session);
+        dnsSessions.set(session, target);
+        netherNetPending.delete(session);
+        notifyDnsWaiters(session, target);
+        while (dnsSessions.size > MAX_DNS_SESSIONS) dnsSessions.delete(dnsSessions.keys().next().value);
+        logger('udp.nethernet_candidate_pinned', {
+          hostname,
+          candidateType: candidate.type,
+          port: candidate.port
+        });
+        return {accepted: true, candidateType: candidate.type, port: candidate.port};
+      } catch (error) {
+        logger('udp.nethernet_candidate_rejected', {
+          hostname,
+          candidateType: candidate.type,
+          port: candidate.port,
+          reason: String(error?.message || error).slice(0, 100)
+        });
+      }
+    }
+    return {accepted: false, reason: 'no-public-candidate-matching-signaling-dns'};
   }
 
   function waitForDnsDestination(session) {
     const current = dnsSessions.get(session);
-    if (current && current.expiresAt > Date.now()) {
-      return Promise.resolve({host: current.host, address: current.address, port: current.port});
+    const pendingUntil = netherNetPending.get(session) || 0;
+    if (pendingUntil && pendingUntil <= Date.now()) netherNetPending.delete(session);
+    if (current && current.expiresAt > Date.now() && !netherNetPending.has(session)) {
+      return Promise.resolve({
+        host: current.host, address: current.address, port: current.port,
+        source: current.source, candidateType: current.candidateType
+      });
     }
-    if (current) dnsSessions.delete(session);
+    if (current && current.expiresAt <= Date.now()) dnsSessions.delete(session);
     return new Promise((resolveTarget, reject) => {
       let timer;
       const waiters = dnsWaiters.get(session) || new Set();
@@ -83,13 +147,22 @@ export function createRelayServer({
       };
       const notify = target => {
         cleanup();
-        resolveTarget({host: target.host, address: target.address, port: target.port});
+        resolveTarget({
+          host: target.host, address: target.address, port: target.port,
+          source: target.source, candidateType: target.candidateType
+        });
       };
       waiters.add(notify);
       dnsWaiters.set(session, waiters);
       timer = setTimeout(() => {
         cleanup();
-        reject(new Error('no DNS destination was observed for this UDP session'));
+        const fallback = dnsSessions.get(session);
+        if (fallback && fallback.expiresAt > Date.now()) {
+          resolveTarget({host: fallback.host, address: fallback.address, port: fallback.port,
+            source: fallback.source, candidateType: fallback.candidateType});
+        } else {
+          reject(new Error('no DNS destination was observed for this UDP session'));
+        }
       }, dnsSessionWaitMs);
       timer.unref?.();
     });
@@ -128,7 +201,12 @@ export function createRelayServer({
       if (request.method === 'OPTIONS') {
         response.writeHead(204); response.end(); return;
       }
-      httpProxyImpl(request, response, {allowedHosts: httpAllowedHosts, logger}).catch(() => {
+      httpProxyImpl(request, response, {
+        allowedHosts: httpAllowedHosts,
+        logger,
+        onNetherNetOffer: ({session}) => markNetherNetPending(session),
+        onNetherNetAnswer: publishNetherNetCandidate
+      }).catch(() => {
         if (!response.headersSent) { response.writeHead(502); response.end('proxy failure'); }
       });
       return;
