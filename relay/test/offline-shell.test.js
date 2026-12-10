@@ -12,7 +12,7 @@ test('service worker integrity metadata matches the deployed launcher HTML', asy
     readFile(resolve(repositoryRoot, 'index.html')),
     readFile(resolve(repositoryRoot, 'sw.js'), 'utf8')
   ]);
-  const size = serviceWorker.match(/const INDEX_BYTES = (\\d+);/);
+  const size = serviceWorker.match(/const INDEX_BYTES = (\d+);/);
   const hash = serviceWorker.match(/const INDEX_SHA256 = "([a-f0-9]{64})";/);
   assert.ok(size, 'sw.js must declare INDEX_BYTES');
   assert.ok(hash, 'sw.js must declare INDEX_SHA256');
