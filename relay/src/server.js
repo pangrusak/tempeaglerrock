@@ -75,7 +75,7 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
     if (!['/__cronus/ws', '/__cronus/udp'].includes(pathname)) return socket.destroy();
 
     const origin = request.headers.origin;
-    if (origin && !allowedOrigins.has(origin)) {
+    if (origin && !allowedOrigins.has('*') && !allowedOrigins.has(origin)) {
       socket.write('HTTP/1.1 403 Forbidden\\r\
 Connection: close\\r\
 \\r\
