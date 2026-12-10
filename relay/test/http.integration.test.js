@@ -337,6 +337,7 @@ test('recovers the runtime session from the encoded Cronus header block and neve
     body: 'v=0'
   });
   const response = await handleHttpProxy(request, {
+    allowedHosts: ['join.example'],
     logger: () => {},
     onNetherNetOffer: async context => { offerSession = context.session; },
     onNetherNetAnswer: async context => {
