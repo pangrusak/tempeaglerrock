@@ -41,3 +41,9 @@ npm install
 npm test
 npm start
 \`\`\`
+
+## Cronus UDP guest integration
+
+The packaged guest opens /__cronus/udp with no destination fields and sends raw binary datagrams immediately. The launcher now gives each runtime a random session ID, includes it in both /__cronus/dns and the UDP WebSocket URL, and the relay binds the latest successful guest DNS result to that session. The UDP bridge waits for the first raw datagram, then connects to the DNS-resolved public IPv4 address. This avoids inventing a setup packet the guest never sends.
+
+The current guest ABI does not provide the destination port to the browser glue, so the relay uses CRONUS_UDP_DEFAULT_PORT (default 19132). A custom per-server port is not yet available through this ABI. DNS responses now include CORS headers so cross-origin synchronous guest DNS lookups can read them.
