@@ -68,7 +68,7 @@ export function pinnedLookup(address, family) {
   };
 }
 
-export function sanitizeHeaders(input = {}) {
+export function sanitizeHeaders(input = {}, onReject = () => {}) {
   let entries;
   if (Array.isArray(input)) {
     if (input.length > MAX_HEADER_COUNT) throw new Error('too many headers');
@@ -93,8 +93,23 @@ export function sanitizeHeaders(input = {}) {
     const lower = key.toLowerCase();
     if (seen.has(lower)) throw new Error('duplicate header');
     seen.add(lower);
-    if (!allowedHeaders.has(lower) || typeof value !== 'string' ||
-        value.length > MAX_HEADER_VALUE_LENGTH || /[\r\n\0]/.test(value)) {
+
+    let rejection;
+    if (!allowedHeaders.has(lower)) rejection = 'name_not_allowlisted';
+    else if (typeof value !== 'string') rejection = 'value_not_string';
+    else if (value.length > MAX_HEADER_VALUE_LENGTH) rejection = 'value_too_long';
+    else if (/[\r\n\0]/.test(value)) rejection = 'value_contains_control_character';
+
+    if (rejection) {
+      // Never include header values: Authorization and Signature may contain credentials.
+      try {
+        onReject({
+          headerName: key,
+          reason: rejection,
+          valueType: typeof value,
+          valueLength: typeof value === 'string' ? value.length : null
+        });
+      } catch {}
       throw new Error('header not allowed');
     }
     output[key] = value;

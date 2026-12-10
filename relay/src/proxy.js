@@ -33,7 +33,7 @@ export function attachProxy(client, {
     if (client.readyState !== client.OPEN) return;
     logger('proxy.destination_resolved', {hostname: new URL(target.url).hostname});
     upstream = new WebSocketImpl(target.url, {
-      headers: sanitizeHeaders(headers),
+      headers: sanitizeHeaders(headers, details => logger('proxy.header_rejected', details)),
       lookup: pinnedLookup(target.address, target.family),
       followRedirects: false
     });
