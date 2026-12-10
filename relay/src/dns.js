@@ -8,10 +8,10 @@ function validHostname(name) {
 
 function unsafeAddress(address) {
   if (net.isIPv4(address)) {
-    const [a, b] = address.split('.').map(Number);
+    const [a, b, c] = address.split('.').map(Number);
     return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) || (a === 192 && (b === 0 || b === 168)) ||
-      (a === 198 && b >= 18 && b <= 19) || a >= 224;
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && (b === 0 || b === 88 && c === 99 || b === 168)) ||
+      (a === 198 && (b >= 18 && b <= 19 || b === 51 && c === 100)) || (a === 203 && b === 0 && c === 113) || a >= 224;
   }
   if (!net.isIPv6(address)) return true;
   const normalized = address.toLowerCase();
@@ -23,7 +23,9 @@ function unsafeAddress(address) {
 }
 
 export async function resolveDns(name, v6, max = Infinity, lookup = dns.lookup) {
-  if (v6 || !validHostname(name) || !Number.isSafeInteger(max) && max !== Infinity || max < 0) return [];
+  if (v6 || !Number.isSafeInteger(max) && max !== Infinity || max < 0 || typeof name !== 'string') return [];
+  if (net.isIPv4(name)) return unsafeAddress(name) ? [] : [name].slice(0, max);
+  if (!validHostname(name)) return [];
   try {
     const records = await lookup(name, {all: true, verbatim: true});
     if (!Array.isArray(records) || !records.length || records.some(record => !record || unsafeAddress(record.address))) return [];

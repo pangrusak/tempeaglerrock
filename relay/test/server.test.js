@@ -307,3 +307,50 @@ test('NetherNet candidate routing rejects public IPs unrelated to the signaling 
   assert.deepEqual(route, {accepted: false, reason: 'no-public-candidate-matching-signaling-dns'});
   assert.deepEqual(destination, {host: 'mc.example.net', address: '8.8.8.8', port: 19132});
 });
+
+
+test('numeric candidate DNS lookups do not overwrite the pinned NetherNet UDP port', async () => {
+  const session = 'f3c0f4d1-6f19-4d28-a6a1-9a4e6a3f9d12';
+  let destination;
+  await withServer({
+    env: {CRONUS_UDP_ALLOWED_HOSTS: '*', CRONUS_UDP_ALLOWED_PORTS: '19132'},
+    resolveDnsImpl: async () => ['8.8.8.8'],
+    httpProxyImpl: async (_request, response, options) => {
+      await options.onNetherNetOffer({session, hostname: 'mc.example.net'});
+      const route = await options.onNetherNetAnswer({
+        session,
+        hostname: 'mc.example.net',
+        candidates: [
+          {address: '8.8.8.8', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
+        ]
+      });
+      assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 52341});
+      response.writeHead(200);
+      response.end('ok');
+    },
+    attachUdpProxyImpl(client, options) {
+      options.resolveDestination().then(value => {
+        destination = value;
+        client.close(1000, 'candidate retained');
+      }).catch(error => client.close(1011, error.message));
+    }
+  }, async base => {
+    await fetch(base + '/__cronus/dns?name=mc.example.net&v6=0&session=' + session);
+    await fetch(base + '/__cronus/http', {method: 'POST', headers: {'x-cronus-session': session}});
+    const ipResponse = await fetch(base + '/__cronus/dns?name=8.8.8.8&v6=0&session=' + session);
+    assert.equal(ipResponse.status, 200);
+    const ws = new WebSocket(base.replace(/^http/, 'ws') + '/__cronus/udp?session=' + session);
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    await new Promise(resolve => ws.once('close', resolve));
+  });
+  assert.deepEqual(destination, {
+    host: 'mc.example.net',
+    address: '8.8.8.8',
+    port: 52341,
+    source: 'nethernet',
+    candidateType: 'srflx'
+  });
+});

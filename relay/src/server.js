@@ -71,7 +71,7 @@ export function createRelayServer({
   function publishDnsDestination(session, hostname, addresses) {
     if (!SESSION_PATTERN.test(session || '') || !addresses.length) return;
     const current = dnsSessions.get(session);
-    if (current?.source === 'nethernet' && current.host === hostname && current.expiresAt > Date.now() && addresses.includes(current.address)) return;
+    if (current?.source === 'nethernet' && current.expiresAt > Date.now() && addresses.includes(current.address)) return;
     const target = {
       host: hostname,
       address: addresses[0],
