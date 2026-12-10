@@ -35,6 +35,14 @@ function parseHeaders(lines) {
 }
 
 
+function takeHeader(headers, name) {
+  const key = Object.keys(headers).find(candidate => candidate.toLowerCase() === name);
+  if (!key) return null;
+  const value = headers[key];
+  delete headers[key];
+  return value;
+}
+
 function mediaType(value) {
   return String(value || '').split(';', 1)[0].trim().toLowerCase();
 }
@@ -102,6 +110,14 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     const url = validateUrl(decode(request.headers.get('x-cronus-url'), 'URL'), allowedHosts);
     hostname = url.hostname;
     const headers = parseHeaders(decode(request.headers.get('x-cronus-headers') ?? '', 'headers', true));
+    // The launcher also carries its correlation ID inside the encoded header block
+    // for runtimes where custom transport headers are not preserved by XHR wrappers.
+    const embeddedSession = takeHeader(headers, 'x-cronus-session');
+    const transportSession = request.headers.get('x-cronus-session') || '';
+    if (transportSession && embeddedSession && transportSession !== embeddedSession) {
+      throw new Error('conflicting network session identifiers');
+    }
+    const networkSession = transportSession || embeddedSession || '';
     const body = method === 'GET' || method === 'HEAD' ? undefined : await request.arrayBuffer();
     // Record NetherNet signaling without exposing the opaque NetworkID or SDP identity assertion.
     const isNetherNetSignaling = url.pathname === '/v1/join' || /^\/v1\/join\/[^/]+\/?$/.test(url.pathname);
@@ -110,7 +126,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
       : undefined;
     const requestContentType = Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type')?.[1] || null;
     const requestMediaType = mediaType(requestContentType);
-    const sessionValid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers.get('x-cronus-session') || '');
+    const sessionValid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(networkSession);
     const requestText = isNetherNetSignaling && requestMediaType === 'application/sdp' && body
       ? new TextDecoder('utf-8', {fatal: false}).decode(body)
       : '';
@@ -120,7 +136,6 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
       : {};
     logger('http.upstream_start', {method, hostname, ...signalingDetails});
     if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
-    const networkSession = request.headers.get('x-cronus-session') || '';
     const isNetherNetOffer = method === 'POST' && /^\/v1\/join\/[^/]+\/?$/.test(url.pathname) &&
       requestMediaType === 'application/sdp' && sessionValid;
     if (isNetherNetOffer && typeof onNetherNetOffer === 'function') {
