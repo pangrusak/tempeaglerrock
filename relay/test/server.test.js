@@ -137,3 +137,26 @@ test('wildcard CORS also permits WebSocket upgrades from arbitrary origins', asy
     assert.equal(attached, true);
   });
 });
+
+test('UDP host and port environment policies reach the UDP handler', async () => {
+  let received;
+  await withServer({
+    env: {
+      CRONUS_UDP_ALLOWED_HOSTS: 'server.example,other.example',
+      CRONUS_UDP_ALLOWED_PORTS: '19132,20000'
+    },
+    attachUdpProxyImpl(client, options) {
+      received = options;
+      client.close(1000, 'test complete');
+    }
+  }, async (base) => {
+    const ws = new WebSocket(base.replace(/^http/, 'ws') + '/__cronus/udp?host=server.example&port=20000');
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    await new Promise(resolve => ws.once('close', resolve));
+  });
+  assert.deepEqual(received.allowedHosts, ['server.example', 'other.example']);
+  assert.deepEqual(received.allowedPorts, ['19132', '20000']);
+});
