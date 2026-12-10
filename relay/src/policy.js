@@ -3,7 +3,8 @@ import net from 'node:net';
 
 const MAX_URL = 2048;
 const MAX_HEADER_COUNT = 32;
-const MAX_HEADER_VALUE_LENGTH = 8192;
+const MAX_HEADER_VALUE_LENGTH = 512;
+const MAX_CREDENTIAL_HEADER_VALUE_LENGTH = 8192;
 const allowedHeaders = new Set([
   'accept',
   'accept-language',
@@ -97,7 +98,7 @@ export function sanitizeHeaders(input = {}, onReject = () => {}) {
     let rejection;
     if (!allowedHeaders.has(lower)) rejection = 'name_not_allowlisted';
     else if (typeof value !== 'string') rejection = 'value_not_string';
-    else if (value.length > MAX_HEADER_VALUE_LENGTH) rejection = 'value_too_long';
+    else if (value.length > (lower === 'authorization' || lower === 'signature' ? MAX_CREDENTIAL_HEADER_VALUE_LENGTH : MAX_HEADER_VALUE_LENGTH)) rejection = 'value_too_long';
     else if (/[\r\n\0]/.test(value)) rejection = 'value_contains_control_character';
 
     if (rejection) {
