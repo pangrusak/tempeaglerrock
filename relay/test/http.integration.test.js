@@ -170,3 +170,22 @@ test('wildcard permits arbitrary HTTP and HTTPS destination hostnames', async ()
     assert.equal(response.status, 200);
   }
 });
+
+test('accepts an empty Cronus header block', async () => {
+  const request = new Request('http://relay/__cronus/http', {
+    method: 'POST',
+    headers: {
+      'x-cronus-method': 'GET',
+      'x-cronus-url': Buffer.from('https://login.example/ping').toString('base64'),
+      'x-cronus-headers': ''
+    }
+  });
+  const response = await handleHttpProxy(request, {
+    allowedHosts: ['login.example'],
+    fetchImpl: async (_url, init) => {
+      assert.deepEqual(init.headers, Object.create(null));
+      return new Response('ok');
+    }
+  });
+  assert.equal(response.status, 200);
+});
