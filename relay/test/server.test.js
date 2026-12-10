@@ -255,7 +255,7 @@ test('NetherNet SDP candidate replaces the default DNS port for the matching run
         {address: '8.8.8.8', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
       ]
     });
-    assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 52341});
+    assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 52341, authorization: 'signaling-dns'});
     await closed;
   });
 
