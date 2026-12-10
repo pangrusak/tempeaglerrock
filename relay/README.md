@@ -13,7 +13,7 @@ UDP destinations must resolve only to public IPv4 addresses. Datagram size, queu
 
 ## HTTP and DNS
 
-- \`POST /__cronus/http\` proxies the guest's HTTP ABI. Upstream redirects are not automatically followed.
+- \`POST /__cronus/http\` proxies the guest's HTTP ABI. Upstream redirects are not automatically followed. The launcher adds `x-cronus-session` so NetherNet signaling diagnostics can be correlated with that runtime's DNS and UDP activity without logging the session ID.
 - \`GET /__cronus/dns\` returns filtered IPv4 DNS answers for the confirmed synchronous DNS ABI.
 - \`GET /healthz\` returns \`ok\`.
 
@@ -47,3 +47,6 @@ npm start
 The packaged guest opens /__cronus/udp with no destination fields and sends raw binary datagrams immediately. The launcher now gives each runtime a random session ID, includes it in both /__cronus/dns and the UDP WebSocket URL, and the relay binds the latest successful guest DNS result to that session. The UDP bridge waits for the first raw datagram, then connects to the DNS-resolved public IPv4 address. This avoids inventing a setup packet the guest never sends.
 
 The current guest ABI does not provide the destination port to the browser glue, so the relay uses CRONUS_UDP_DEFAULT_PORT (default 19132). A custom per-server port is not yet available through this ABI. DNS responses now include CORS headers so cross-origin synchronous guest DNS lookups can read them.
+
+
+NetherNet signaling diagnostics recognize `GET /v1/join` and `POST /v1/join/:networkId`. They log HTTP status, server metadata fields, SDP candidate counts/types/ports, fingerprint counts, and data-channel media markers. They do not log NetworkIDs, SDP bodies, identity assertions, or candidate IP addresses.

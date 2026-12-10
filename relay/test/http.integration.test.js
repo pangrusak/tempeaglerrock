@@ -199,9 +199,13 @@ test('logs NetherNet signaling stage without exposing NetworkID or SDP contents'
     headers: {
       'x-cronus-method': 'POST',
       'x-cronus-url': Buffer.from(`https://join.example:19132/v1/join/${networkId}`).toString('base64'),
-      'x-cronus-headers': Buffer.from(['Content-Type: application/sdp', ''].join('\n')).toString('base64')
+      'x-cronus-headers': Buffer.from(['Content-Type: application/sdp', ''].join('\n')).toString('base64'),
+      'x-cronus-session': '12345678-1234-4abc-8def-1234567890ab'
     },
-    body: ['v=0', 'a=identity:private-player-assertion'].join('\n')
+    body: ['v=0', 'a=fingerprint:sha-256 client', 'a=identity:private-player-assertion',
+      'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+      'a=candidate:1 1 udp 2130706431 192.0.2.10 45000 typ host',
+      'a=end-of-candidates'].join('\n')
   });
   const response = await handleHttpProxy(request, {
     logger: (event, details) => events.push({event, details}),
@@ -209,7 +213,10 @@ test('logs NetherNet signaling stage without exposing NetworkID or SDP contents'
       assert.equal(init.method, 'POST');
       assert.equal(init.headers['Content-Type'], 'application/sdp');
       assert.match(Buffer.from(init.body).toString(), /private-player-assertion/);
-      return new Response(['v=0', 'a=fingerprint:sha-256 test'].join('\n'), {
+      return new Response(['v=0', 'a=fingerprint:sha-256 test',
+        'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+        'a=candidate:2 1 udp 1694498815 203.0.113.12 52341 typ srflx',
+        'a=end-of-candidates'].join('\n'), {
         status: 200,
         headers: {'content-type': 'application/sdp'}
       });
@@ -221,8 +228,16 @@ test('logs NetherNet signaling stage without exposing NetworkID or SDP contents'
   assert.equal(start.details.signaling, 'nethernet');
   assert.equal(start.details.path, '/v1/join/:networkId');
   assert.equal(start.details.requestContentType, 'application/sdp');
+  assert.equal(start.details.sessionValid, true);
   assert.ok(start.details.requestBytes > 0);
+  assert.deepEqual(start.details.requestSdp.candidateTypes, ['host']);
+  assert.deepEqual(start.details.requestSdp.candidatePorts, [45000]);
+  assert.equal(start.details.requestSdp.hasIdentity, true);
+  assert.equal(start.details.requestSdp.hasApplicationMedia, true);
   assert.equal(finish.details.responseContentType, 'application/sdp');
+  assert.deepEqual(finish.details.responseSdp.candidateTypes, ['srflx']);
+  assert.deepEqual(finish.details.responseSdp.candidatePorts, [52341]);
+  assert.equal(finish.details.responseSdp.hasEndOfCandidates, true);
   assert.equal(JSON.stringify(events).includes(networkId), false);
   assert.equal(JSON.stringify(events).includes('private-player-assertion'), false);
 });
