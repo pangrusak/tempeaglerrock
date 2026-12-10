@@ -136,7 +136,7 @@ export function createRelayServer({
           accepted: true,
           candidateType: candidate.type,
           port: candidate.port,
-          authorization: dnsAuthorized ? 'signaling-dns' : 'explicit-host-allowlist'
+          authorization
         };
       } catch (error) {
         logger('udp.nethernet_candidate_rejected', {
