@@ -1,30 +1,43 @@
 # Cronus network relay
 
-This standalone Node.js service exposes the confirmed Cronus WebSocket and HTTP bridges.
+This standalone Node.js service exposes the Cronus WebSocket and HTTP bridges.
 
 ## WebSocket transports
 
-- `/__cronus/ws`: first frame is UTF-8 JSON `{"url":"wss://...","headers":{...}}`; later text/binary frames are forwarded to the validated upstream WebSocket.
-- `/__cronus/udp?host=server.example&port=19132`: destination metadata is supplied in the WebSocket URL, then every WebSocket message is a raw binary datagram. The relay resolves and pins a public IPv4 address, opens a connected UDP socket to port 19132, then forwards each binary WebSocket message as one UDP datagram and each UDP response as one binary WebSocket message. Datagram bytes are not modified, so RakNet packet contents pass through transparently. The legacy first-frame JSON setup is still accepted when the URL has no destination query parameters.
+- \`/__cronus/ws\`: first frame is UTF-8 JSON \`{"url":"wss://...","headers":{...}}\`; later text/binary frames are forwarded to the validated upstream WebSocket.
+- \`/__cronus/udp?host=server.example&port=19132\`: destination metadata is supplied in the WebSocket URL, then every WebSocket message is a raw binary datagram. The relay resolves and pins a public IPv4 address, opens a connected UDP socket to the selected port, and forwards datagrams without modifying packet bytes. The legacy first-frame JSON setup is still accepted when the URL has no destination query parameters.
 
-The UDP bridge currently accepts only public IPv4 destinations on UDP port 19132. It rejects private/reserved addresses, limits datagrams to 1492 bytes, bounds the setup queue, and applies per-session packet/byte rate limits. WebSocket origins are checked against `CRONUS_CORS_ORIGINS` when an Origin header is present.
+UDP destinations must resolve only to public IPv4 addresses. Datagram size, queue size, idle timeout, and per-session packet/byte rate limits remain enforced.
 
-**Guest-glue patch required:** the recovered Cronus WASM glue currently opens `/__cronus/udp` and sends raw binary frames immediately. The browser glue must append the game-provided destination when constructing the relay URL, for example `new URL(scriptDirectory + '__cronus/udp?host=' + encodeURIComponent(host) + '&port=' + encodeURIComponent(port), location.href)`. The relay then preserves the raw binary ABI. The packaged guest currently does not contain this patch, so multiplayer is not claimed until a rebuilt client supplies the destination and a real public Bedrock connection succeeds.
+**Guest-glue patch required:** the recovered Cronus WASM glue currently opens \`/__cronus/udp\` and sends raw binary frames immediately. The browser glue must append the game-provided destination when constructing the relay URL. The packaged guest does not yet contain that patch, so this relay change alone does not establish that multiplayer works end-to-end.
 
 ## HTTP and DNS
 
-- `POST /__cronus/http` proxies the guest's HTTP ABI. The destination policy permits the configured allowlist, trusted Microsoft service domains, the observed Minecraft discovery hosts, and HTTP requests on port 19132.
-- `GET /__cronus/dns` returns filtered IPv4 DNS answers for the confirmed synchronous DNS ABI.
-- `GET /healthz` returns `ok`.
+- \`POST /__cronus/http\` proxies the guest's HTTP ABI. Upstream redirects are not automatically followed.
+- \`GET /__cronus/dns\` returns filtered IPv4 DNS answers for the confirmed synchronous DNS ABI.
+- \`GET /healthz\` returns \`ok\`.
 
-## Configuration and tests
+## Configuration
 
-`CRONUS_CORS_ORIGINS` is a comma-separated list of exact browser origins; it defaults to `https://eaglerrock.vercel.app`. `CRONUS_WS_ALLOWED_HOSTS` remains a comma-separated exact-host allowlist for the separate WebSocket-to-WebSocket route. UDP destinations are supplied per connection and are validated as public IPv4 addresses on port 19132.
+All destination/origin variables accept comma-separated values. A literal \`*\` means any value for that policy.
 
-From `relay/`:
+| Variable | Default | Purpose |
+|---|---|---|
+| \`CRONUS_ALLOWED_ORIGINS\` | \`https://eaglerrock.vercel.app\` | Browser origins; legacy alias for CORS |
+| \`CRONUS_CORS_ORIGINS\` | value of \`CRONUS_ALLOWED_ORIGINS\` | Preferred browser-origin variable |
+| \`CRONUS_WS_ALLOWED_HOSTS\` | empty | Upstream WebSocket hostnames |
+| \`CRONUS_HTTP_ALLOWED_HOSTS\` | WS host list | HTTP/HTTPS destination hostnames |
+| \`CRONUS_UDP_ALLOWED_HOSTS\` | \`*\` | UDP destination hostnames |
+| \`CRONUS_UDP_ALLOWED_PORTS\` | \`19132\` | UDP destination ports |
 
-```sh
+To enable unrestricted destination matching for the proxy, set the relevant host/origin variables to \`*\`. Set \`CRONUS_UDP_ALLOWED_PORTS=*\` only if servers on non-default UDP ports are needed. UDP private/reserved IPv4 destinations remain blocked.
+
+## Tests
+
+From \`relay/\`:
+
+\`\`\`sh
 npm install
 npm test
 npm start
-```
+\`\`\`
