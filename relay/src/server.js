@@ -21,7 +21,8 @@ export function createRelayServer({
   attachUdpProxyImpl = attachUdpProxy,
   httpProxyImpl = handleNodeHttpProxy,
   resolveDnsImpl = resolveDns,
-  dnsSessionWaitMs = 5000
+  dnsSessionWaitMs = 5000,
+  logger = (event, details = {}) => console.log(JSON.stringify({scope: 'cronus-relay', event, ...details}))
 } = {}) {
   const allowedHosts = csv(env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
   const httpAllowedHosts = csv(env.CRONUS_HTTP_ALLOWED_HOSTS || env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
@@ -112,6 +113,8 @@ export function createRelayServer({
       }
       const hostname = url.searchParams.get('name');
       const addresses = await resolveDnsImpl(hostname, Number(url.searchParams.get('v6') || 0));
+      logger('dns.resolved', {hostname, family: Number(url.searchParams.get('v6') || 0), answerCount: addresses.length,
+        sessionValid: SESSION_PATTERN.test(url.searchParams.get('session') || '')});
       publishDnsDestination(url.searchParams.get('session'), hostname, addresses);
       response.writeHead(200, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store'});
       response.end(JSON.stringify(addresses));
@@ -125,7 +128,7 @@ export function createRelayServer({
       if (request.method === 'OPTIONS') {
         response.writeHead(204); response.end(); return;
       }
-      httpProxyImpl(request, response, {allowedHosts: httpAllowedHosts}).catch(() => {
+      httpProxyImpl(request, response, {allowedHosts: httpAllowedHosts, logger}).catch(() => {
         if (!response.headersSent) { response.writeHead(502); response.end('proxy failure'); }
       });
       return;
@@ -141,6 +144,8 @@ export function createRelayServer({
     catch { return socket.destroy(); }
     const pathname = url.pathname;
     if (!['/__cronus/ws', '/__cronus/udp'].includes(pathname)) return socket.destroy();
+    logger('websocket.upgrade_received', {path: pathname, origin: request.headers.origin || null,
+      sessionValid: SESSION_PATTERN.test(url.searchParams.get('session') || '')});
 
     if (!originAllowed(request.headers.origin)) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
@@ -155,9 +160,14 @@ export function createRelayServer({
       const resolveDestination = SESSION_PATTERN.test(session || '')
         ? () => waitForDnsDestination(session)
         : undefined;
-      wss.handleUpgrade(request, socket, head, client => attachUdpProxyImpl(client, {
-        destination, resolveDestination, allowedHosts: udpAllowedHosts, allowedPorts: udpAllowedPorts
-      }));
+      wss.handleUpgrade(request, socket, head, client => {
+        logger('websocket.open', {path: pathname});
+        client.on('close', (code, reason) => logger('websocket.close', {path: pathname, code,
+          reason: Buffer.from(reason || '').toString('utf8').slice(0, 120)}));
+        client.on('error', error => logger('websocket.error', {path: pathname, name: error?.name, code: error?.code}));
+        attachUdpProxyImpl(client, {destination, resolveDestination, allowedHosts: udpAllowedHosts,
+          allowedPorts: udpAllowedPorts, logger});
+      });
       return;
     }
 
@@ -165,7 +175,13 @@ export function createRelayServer({
       socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       return socket.destroy();
     }
-    wss.handleUpgrade(request, socket, head, client => attachProxyImpl(client, {allowedHosts}));
+    wss.handleUpgrade(request, socket, head, client => {
+      logger('websocket.open', {path: pathname});
+      client.on('close', (code, reason) => logger('websocket.close', {path: pathname, code,
+        reason: Buffer.from(reason || '').toString('utf8').slice(0, 120)}));
+      client.on('error', error => logger('websocket.error', {path: pathname, name: error?.name, code: error?.code}));
+      attachProxyImpl(client, {allowedHosts, logger});
+    });
   });
 
   return {server, allowedHosts, httpAllowedHosts, allowedOrigins, udpAllowedHosts, udpAllowedPorts};

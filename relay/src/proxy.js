@@ -7,7 +7,8 @@ export function attachProxy(client, {
   allowedHosts = [],
   validateDestinationImpl = validateDestination,
   timeouts = limits,
-  destination
+  destination,
+  logger = () => {}
 } = {}) {
   let upstream;
   let configured = false;
@@ -27,8 +28,10 @@ export function attachProxy(client, {
     idleTimer = setTimeout(() => fail(1001, 'idle timeout'), timeouts.idleTimeoutMs);
   };
   const connect = async (url, headers = {}) => {
+    logger('proxy.destination_resolving', {urlProtocol: String(url || '').slice(0, 8)});
     const target = await validateDestinationImpl(url, lookup, allowedHosts);
     if (client.readyState !== client.OPEN) return;
+    logger('proxy.destination_resolved', {hostname: new URL(target.url).hostname});
     upstream = new WebSocketImpl(target.url, {
       headers: sanitizeHeaders(headers),
       lookup: pinnedLookup(target.address, target.family),
@@ -36,6 +39,7 @@ export function attachProxy(client, {
     });
     configured = true;
     upstream.on('open', () => {
+      logger('proxy.upstream_open', {hostname: new URL(target.url).hostname});
       clearTimeout(connectTimer);
       touch();
       while (queue.length) {
@@ -49,10 +53,14 @@ export function attachProxy(client, {
       if (client.readyState === client.OPEN) client.send(payload, {binary});
     });
     upstream.on('close', (code, reason) => {
+      logger('proxy.upstream_close', {code, reason: Buffer.from(reason || '').toString('utf8').slice(0, 120)});
       clearTimeout(idleTimer);
       if (client.readyState === client.OPEN) client.close(code >= 1000 && code <= 4999 ? code : 1000, reason);
     });
-    upstream.on('error', () => fail(1011, 'upstream failure'));
+    upstream.on('error', error => {
+      logger('proxy.upstream_error', {name: error?.name, code: error?.code, message: String(error?.message || '').slice(0, 120)});
+      fail(1011, 'upstream failure');
+    });
   };
 
   client.on('message', async (data, isBinary) => {
@@ -63,8 +71,10 @@ export function attachProxy(client, {
       let setup;
       try {
         setup = JSON.parse(bytes.toString('utf8'));
+        logger('proxy.setup_received', {hasUrl: typeof setup?.url === 'string', headerCount: Object.keys(setup?.headers || {}).length});
         await connect(setup?.url, setup?.headers);
-      } catch {
+      } catch (error) {
+        logger('proxy.setup_error', {name: error?.name, code: error?.code, message: String(error?.message || '').slice(0, 120)});
         return fail(1008, 'invalid destination');
       }
       return;
