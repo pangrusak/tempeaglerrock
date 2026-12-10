@@ -409,7 +409,7 @@ test('relay status exposes only non-secret capability and build metadata', async
   }, async base => {
     const response = await fetch(base + '/__cronus/status');
     assert.equal(response.status, 200);
-    assert.match(response.headers.get('content-type'), /application\\/json/);
+    assert.ok(response.headers.get('content-type').includes('application/json'));
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const status = await response.json();
     assert.deepEqual(status, {
