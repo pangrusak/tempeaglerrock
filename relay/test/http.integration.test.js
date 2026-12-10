@@ -323,6 +323,7 @@ test('recovers the runtime session from the encoded Cronus header block and neve
   const session = '12345678-1234-4abc-8def-1234567890ab';
   let offerSession = null;
   let answerSession = null;
+  const events = [];
   const request = new Request('http://relay/__cronus/http', {
     method: 'POST',
     headers: {
@@ -338,7 +339,7 @@ test('recovers the runtime session from the encoded Cronus header block and neve
   });
   const response = await handleHttpProxy(request, {
     allowedHosts: ['join.example'],
-    logger: () => {},
+    logger: (event, details) => events.push({event, details}),
     onNetherNetOffer: async context => { offerSession = context.session; },
     onNetherNetAnswer: async context => {
       answerSession = context.session;
