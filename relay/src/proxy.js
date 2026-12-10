@@ -71,7 +71,10 @@ export function attachProxy(client, {
       let setup;
       try {
         setup = JSON.parse(bytes.toString('utf8'));
-        logger('proxy.setup_received', {hasUrl: typeof setup?.url === 'string', headerCount: Object.keys(setup?.headers || {}).length});
+        const headerNames = setup?.headers && typeof setup.headers === 'object' && !Array.isArray(setup.headers)
+          ? Object.keys(setup.headers).slice(0, 16).map(key => String(key).slice(0, 80).replace(/[^\\x21-\\x7E]/g, '?'))
+          : [];
+        logger('proxy.setup_received', {hasUrl: typeof setup?.url === 'string', headerCount: Object.keys(setup?.headers || {}).length, headerNames});
         await connect(setup?.url, setup?.headers);
       } catch (error) {
         logger('proxy.setup_error', {name: error?.name, code: error?.code, message: String(error?.message || '').slice(0, 120)});
