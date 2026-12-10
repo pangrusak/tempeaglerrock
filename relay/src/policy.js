@@ -98,7 +98,7 @@ export function sanitizeHeaders(input = {}, onReject = () => {}) {
     if (!allowedHeaders.has(lower)) rejection = 'name_not_allowlisted';
     else if (typeof value !== 'string') rejection = 'value_not_string';
     else if (value.length > MAX_HEADER_VALUE_LENGTH) rejection = 'value_too_long';
-    else if (/[\\r\\n\\0]/.test(value)) rejection = 'value_contains_control_character';
+    else if (/[\r\n\0]/.test(value)) rejection = 'value_contains_control_character';
 
     if (rejection) {
       // Never include header values: Authorization and Signature may contain credentials.
