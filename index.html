@@ -353,6 +353,7 @@ function cronusHash(path) {
 function cronusFiles(cfg) {
   if (self.cronusBase) return;
   self.cronusBase = cfg.base;
+  self.cronusNetSession = cfg.netSession;
   const realFetch = self.fetch.bind(self), RealXHR = self.XMLHttpRequest;
   const TYPES = { wasm: "application/wasm", js: "text/javascript", json: "application/json", png: "image/png" };
   const SLICE = 1 << 16, CACHE = 16 << 20, OFFLINE = "the launcher gave this page no network proxy";
@@ -1428,7 +1429,8 @@ window.cronusProgram = (async () => {
   if (music) music = { url: music.url };
   const proxy = q.get("proxy");
   const base = new URL(proxy ? proxy.replace(/\/?$/, "/") : ".", location.href).href;
-  const shared = { base, offline: proxy === "", groups: names.map((name) => groups[name]), musicUrl: music && music.url,
+  const netSession = crypto.randomUUID();
+  const shared = { base, netSession, offline: proxy === "", groups: names.map((name) => groups[name]), musicUrl: music && music.url,
     extraUrl: extraWarm && extraWarm[0] };
   say(shared.offline ? "playing offline: no network proxy" : `network through ${base}__cronus/`);
   cronusFiles({ ...shared, table: table.buffer, decoderBytes: decoder });
@@ -1506,13 +1508,19 @@ window.cronusProgram = (async () => {
   const glue = await (await fetch(`${program}.js`)).text();
   markBoot('glue_fetch_end');
   if (!glue.includes(from)) throw new Error(`${program}.js no longer sets scriptDirectory the way single.js expects`);
+  const udpFrom = 'var relay = new URL(scriptDirectory + "__cronus/udp", location.href);';
+  const dnsFrom = 'x.open("GET", scriptDirectory + "__cronus/dns?v6=" + v6 + "&name=" + encodeURIComponent(UTF8ToString(name)), false);';
+  if (!glue.includes(udpFrom) || !glue.includes(dnsFrom)) throw new Error(`${program}.js network bridge no longer matches the expected UDP/DNS ABI`);
+  const patchedGlue = glue
+    .replace(udpFrom, 'var relay = new URL(scriptDirectory + "__cronus/udp?session=" + encodeURIComponent(self.cronusNetSession || ""), location.href);')
+    .replace(dnsFrom, 'x.open("GET", scriptDirectory + "__cronus/dns?v6=" + v6 + "&name=" + encodeURIComponent(UTF8ToString(name)) + "&session=" + encodeURIComponent(self.cronusNetSession || ""), false);');
   markBoot('index_ready');
   bootMetrics.counts.packedEntries = packed;
   bootMetrics.marks.index_build_ms = Math.round(performance.now() - t0);
   say(`unpacked ${packed} files in ${Math.round(performance.now() - t0)} ms`);
   try { console.log('[boot-metrics]', JSON.stringify({marks: bootMetrics.marks, counts: bootMetrics.counts, cache: bootMetrics.cache, notes: bootMetrics.notes})); } catch {}
   return URL.createObjectURL(new Blob([`${cronusHash}\n(${cronusFiles})(${JSON.stringify(workers)});\n`,
-    glue.replace(from, 'scriptDirectory = self.cronusBase || new URL(".", _scriptName).href;')],
+    patchedGlue.replace(from, 'scriptDirectory = self.cronusBase || new URL(".", _scriptName).href;')],
   { type: "text/javascript" }));
 })();
 </script>
