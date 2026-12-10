@@ -131,8 +131,10 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
       ? new TextDecoder('utf-8', {fatal: false}).decode(body)
       : '';
     signalingDetails = isNetherNetSignaling
-      ? {signaling: 'nethernet', path: diagnosticPath, sessionValid, requestContentType,
-          requestBytes: body?.byteLength || 0, ...(requestText ? {requestSdp: summarizeNetherNetSdp(requestText)} : {})}
+      ? {signaling: 'nethernet', path: diagnosticPath, sessionValid,
+          sessionSource: transportSession ? 'transport-header' : embeddedSession ? 'encoded-header-block' : 'missing',
+          requestContentType, requestBytes: body?.byteLength || 0,
+          ...(requestText ? {requestSdp: summarizeNetherNetSdp(requestText)} : {})}
       : {};
     logger('http.upstream_start', {method, hostname, ...signalingDetails});
     if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
