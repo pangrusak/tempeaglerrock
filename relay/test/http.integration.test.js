@@ -163,4 +163,10 @@ test('does not automatically follow upstream redirects', async () => {
   assert.equal(response.headers.get('x-cronus-status'), '302');
   assert.equal(fetchCount, 1);
 });
-\ntest('wildcard permits arbitrary HTTP and HTTPS destination hostnames', async () => {\n  for (const url of ['https://arbitrary.example/path', 'http://another.example:8080/api']) {\n    const response = await requestTo(url, async () => new Response('ok'), ['*']);\n    assert.equal(response.status, 200);\n  }\n});\n
+
+test('wildcard permits arbitrary HTTP and HTTPS destination hostnames', async () => {
+  for (const url of ['https://arbitrary.example/path', 'http://another.example:8080/api']) {
+    const response = await requestTo(url, async () => new Response('ok'), ['*']);
+    assert.equal(response.status, 200);
+  }
+});
