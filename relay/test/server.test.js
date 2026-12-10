@@ -297,6 +297,9 @@ test('NetherNet candidate routing rejects public IPs unrelated to the signaling 
   }, async base => {
     await fetch(base + '/__cronus/dns?name=mc.example.net&v6=0&session=' + session);
     await fetch(base + '/__cronus/http', {method: 'POST', headers: {'x-cronus-session': session}});
+    // A background server-list lookup must not replace the authenticated join candidate.
+    const unrelatedDns = await fetch(base + '/__cronus/dns?name=featured.example&v6=0&session=' + session);
+    assert.deepEqual(await unrelatedDns.json(), ['8.8.8.8']);
     const ws = new WebSocket(base.replace(/^http/, 'ws') + '/__cronus/udp?session=' + session);
     await new Promise((resolve, reject) => {
       ws.once('open', resolve);
