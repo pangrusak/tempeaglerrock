@@ -1515,7 +1515,7 @@ window.cronusProgram = (async () => {
   const patchedGlue = glue
     .replace(udpFrom, 'var relay = new URL(scriptDirectory + "__cronus/udp?session=" + encodeURIComponent(self.cronusNetSession || ""), location.href);')
     .replace(dnsFrom, 'x.open("GET", scriptDirectory + "__cronus/dns?v6=" + v6 + "&name=" + encodeURIComponent(UTF8ToString(name)) + "&session=" + encodeURIComponent(self.cronusNetSession || ""), false);')
-    .replace(httpFrom, httpFrom + '\\n    x.setRequestHeader("x-cronus-session", self.cronusNetSession || "");');
+    .replace(httpFrom, httpFrom + '\n    x.setRequestHeader("x-cronus-session", self.cronusNetSession || "");');
   markBoot('index_ready');
   bootMetrics.counts.packedEntries = packed;
   bootMetrics.marks.index_build_ms = Math.round(performance.now() - t0);
