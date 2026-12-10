@@ -6,7 +6,7 @@ const MAX_HOST_LENGTH = 253;
 const MAX_DATAGRAM_BYTES = 1492;
 const MAX_QUEUE_FRAMES = 128;
 const MAX_QUEUE_BYTES = 256 * 1024;
-const CONNECT_TIMEOUT_MS = 10000;
+const CONNECT_TIMEOUT_MS = 20000;
 const IDLE_TIMEOUT_MS = 120000;
 const RATE_WINDOW_MS = 1000;
 const MAX_PACKETS_PER_WINDOW = 256;
@@ -39,7 +39,7 @@ function isPublicIPv4(address) {
   return true;
 }
 
-export async function resolveUdpTarget({host, port}, lookup = dns.lookup, {allowedHosts = ['*'], allowedPorts = ['19132']} = {}) {
+export async function resolveUdpTarget({host, port, address}, lookup = dns.lookup, {allowedHosts = ['*'], allowedPorts = ['19132']} = {}) {
   if (!validHostname(host)) throw new Error('invalid UDP destination hostname');
   const hostname = normalizeHost(host);
   if (!allowedHosts.some(item => item === '*' || normalizeHost(item) === hostname)) {
@@ -50,9 +50,11 @@ export async function resolveUdpTarget({host, port}, lookup = dns.lookup, {allow
       !allowedPorts.some(item => item === '*' || Number(item) === destinationPort)) {
     throw new Error('UDP destination port not allowlisted');
   }
-  const records = net.isIPv4(hostname)
-    ? [{address: hostname, family: 4}]
-    : await lookup(hostname, {all: true, verbatim: true});
+  const records = address
+    ? [{address, family: net.isIPv4(address) ? 4 : 0}]
+    : net.isIPv4(hostname)
+      ? [{address: hostname, family: 4}]
+      : await lookup(hostname, {all: true, verbatim: true});
   const ipv4 = records.filter(record => record?.family === 4 && net.isIPv4(record.address));
   if (!ipv4.length || ipv4.some(record => !isPublicIPv4(record.address))) {
     throw new Error('UDP destination must resolve only to public IPv4 addresses');
@@ -62,6 +64,7 @@ export async function resolveUdpTarget({host, port}, lookup = dns.lookup, {allow
 
 export function attachUdpProxy(client, {
   destination,
+  resolveDestination,
   lookup = dns.lookup,
   createSocket = dgram.createSocket,
   connectTimeoutMs = CONNECT_TIMEOUT_MS,
@@ -102,6 +105,19 @@ export function attachUdpProxy(client, {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => fail(1001, 'idle timeout'), idleTimeoutMs);
     idleTimer.unref?.();
+  };
+  const queueDatagram = bytes => {
+    if (bytes.length > MAX_DATAGRAM_BYTES) {
+      fail(1009, 'datagram too large');
+      return false;
+    }
+    if (queue.length >= MAX_QUEUE_FRAMES || queuedBytes + bytes.length > MAX_QUEUE_BYTES) {
+      fail(1013, 'UDP setup queue full');
+      return false;
+    }
+    queue.push(Buffer.from(bytes));
+    queuedBytes += bytes.length;
+    return true;
   };
 
   const sendDatagram = bytes => {
@@ -149,6 +165,15 @@ export function attachUdpProxy(client, {
   client.on('message', (data, isBinary) => {
     if (closed) return;
     const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    if (!configured && !configuring && !destination && resolveDestination && isBinary) {
+      configuring = true;
+      if (!queueDatagram(bytes)) return;
+      Promise.resolve().then(resolveDestination).then(configure).catch(error => {
+        const reason = 'UDP destination unavailable: ' + String(error?.message || error).slice(0, 80);
+        fail(1008, reason);
+      });
+      return;
+    }
     if (!configured && !configuring) {
       if (isBinary || bytes.length > 4096) return fail(1008, 'expected UDP setup JSON');
       configuring = true;
@@ -165,11 +190,7 @@ export function attachUdpProxy(client, {
     if (!isBinary) return fail(1008, 'UDP datagrams must be binary');
     if (bytes.length > MAX_DATAGRAM_BYTES) return fail(1009, 'datagram too large');
     if (!configured) {
-      if (queue.length >= MAX_QUEUE_FRAMES || queuedBytes + bytes.length > MAX_QUEUE_BYTES) {
-        return fail(1013, 'UDP setup queue full');
-      }
-      queue.push(Buffer.from(bytes));
-      queuedBytes += bytes.length;
+      queueDatagram(bytes);
       return;
     }
     sendDatagram(bytes);
