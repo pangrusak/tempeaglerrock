@@ -30,3 +30,14 @@ test('does not invent IPv6 support', async () => {
     {address: '93.184.216.34', family: 4},
   ]), []);
 });
+
+
+test('resolves public IPv4 literals and rejects private or documentation-only literals', async () => {
+  let lookupCalls = 0;
+  const lookup = async () => { lookupCalls++; return []; };
+  assert.deepEqual(await resolveDns('8.8.8.8', 0, 4, lookup), ['8.8.8.8']);
+  assert.equal(lookupCalls, 0);
+  assert.deepEqual(await resolveDns('192.168.1.1', 0, 4, lookup), []);
+  assert.deepEqual(await resolveDns('203.0.113.10', 0, 4, lookup), []);
+  assert.deepEqual(await resolveDns('198.51.100.20', 0, 4, lookup), []);
+});
