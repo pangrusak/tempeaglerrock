@@ -401,3 +401,27 @@ test('explicit UDP host allowlisting permits a public ICE candidate on a separat
     candidateType: 'srflx'
   });
 });
+
+
+test('relay status exposes only non-secret capability and build metadata', async () => {
+  await withServer({
+    env: {RAILWAY_GIT_COMMIT_SHA: 'test-commit-sha'}
+  }, async base => {
+    const response = await fetch(base + '/__cronus/status');
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /application\\/json/);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const status = await response.json();
+    assert.deepEqual(status, {
+      service: 'cronus-relay',
+      version: 'nethernet-candidate-routing-v1',
+      commit: 'test-commit-sha',
+      features: {
+        sessionCorrelatedSignaling: true,
+        netherNetCandidateRouting: true,
+        numericIpv4Dns: true,
+        legacyRakNetFallback: true
+      }
+    });
+  });
+});
