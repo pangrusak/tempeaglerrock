@@ -34,7 +34,7 @@ test('UDP target rejects private DNS answers and non-Bedrock ports', async () =>
   );
   await assert.rejects(
     resolveUdpTarget({host: 'mc.example.net', port: 19133}, async () => [{address: '8.8.8.8', family: 4}]),
-    /port 19132/
+    /port not allowlisted/
   );
 });
 
