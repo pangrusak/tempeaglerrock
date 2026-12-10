@@ -98,4 +98,5 @@ test('accepts real-world Xbox authorization headers while enforcing the 8 KiB ce
   assert.equal(sanitizeHeaders([['Authorization', token]]).Authorization.length, 2515);
   assert.equal(sanitizeHeaders([['Authorization', 'x'.repeat(8192)]]).Authorization.length, 8192);
   assert.throws(() => sanitizeHeaders([['Authorization', 'x'.repeat(8193)]]), /header not allowed/);
+  assert.throws(() => sanitizeHeaders([['User-Agent', 'x'.repeat(513)]]), /header not allowed/);
 });
