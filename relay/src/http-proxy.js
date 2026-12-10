@@ -48,15 +48,24 @@ function validateUrl(raw, allowedHosts) {
 
 export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = fetch, logger = () => {}} = {}) {
   const startedAt = Date.now();
-  let hostname = null, method = null;
+  let hostname = null, method = null, signalingDetails = {};
   try {
     method = request.headers.get('x-cronus-method');
     if (!allowedMethods.has(method)) throw new Error('invalid method');
     const url = validateUrl(decode(request.headers.get('x-cronus-url'), 'URL'), allowedHosts);
     hostname = url.hostname;
-    logger('http.upstream_start', {method, hostname});
     const headers = parseHeaders(decode(request.headers.get('x-cronus-headers') ?? '', 'headers', true));
     const body = method === 'GET' || method === 'HEAD' ? undefined : await request.arrayBuffer();
+    // Record NetherNet signaling without exposing the opaque NetworkID or SDP identity assertion.
+    const isNetherNetSignaling = url.pathname === '/v1/join' || /^\/v1\/join\/[^/]+\/?$/.test(url.pathname);
+    const diagnosticPath = isNetherNetSignaling
+      ? (url.pathname === '/v1/join' ? '/v1/join' : '/v1/join/:networkId')
+      : undefined;
+    const requestContentType = Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type')?.[1] || null;
+    signalingDetails = isNetherNetSignaling
+      ? {signaling: 'nethernet', path: diagnosticPath, requestContentType, requestBytes: body?.byteLength || 0}
+      : {};
+    logger('http.upstream_start', {method, hostname, ...signalingDetails});
     if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
     // Never let fetch follow an unchecked redirect to a different destination.
     // The guest can inspect Location and issue a new request, which is revalidated here.
@@ -64,7 +73,9 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     const responseHeaders = [];
     upstream.headers.forEach((value, name) => responseHeaders.push(`${name}: ${value}`));
     const bytes = new Uint8Array(await upstream.arrayBuffer());
-    logger('http.upstream_response', {method, hostname, status: upstream.status, bytes: bytes.byteLength, durationMs: Date.now() - startedAt});
+    const responseContentType = upstream.headers.get('content-type');
+    logger('http.upstream_response', {method, hostname, status: upstream.status, bytes: bytes.byteLength, durationMs: Date.now() - startedAt,
+      ...signalingDetails, ...(isNetherNetSignaling ? {responseContentType} : {})});
     return new Response(bytes, {
       status: 200,
       headers: {'x-cronus-status': String(upstream.status), 'x-cronus-headers': Buffer.from(responseHeaders.join('\n')).toString('base64')}
@@ -72,7 +83,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
   } catch (error) {
     // Fetch errors often wrap the useful socket/TLS/DNS failure in error.cause.
     // Log only diagnostic fields: never request headers, bodies, or credentials.
-    logger('http.upstream_error', {method, hostname, durationMs: Date.now() - startedAt,
+    logger('http.upstream_error', {method, hostname, durationMs: Date.now() - startedAt, ...signalingDetails,
       name: error?.name || 'Error', message: String(error?.message || 'unknown error').slice(0, 160),
       causeName: error?.cause?.name || null, causeCode: error?.cause?.code || null,
       causeMessage: String(error?.cause?.message || '').slice(0, 160)});

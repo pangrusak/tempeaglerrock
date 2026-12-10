@@ -189,3 +189,63 @@ test('accepts an empty Cronus header block', async () => {
   });
   assert.equal(response.status, 200);
 });
+
+
+test('logs NetherNet signaling stage without exposing NetworkID or SDP contents', async () => {
+  const events = [];
+  const networkId = '9876543210123456789';
+  const request = new Request('http://relay/__cronus/http', {
+    method: 'POST',
+    headers: {
+      'x-cronus-method': 'POST',
+      'x-cronus-url': Buffer.from(`https://join.example:19132/v1/join/${networkId}`).toString('base64'),
+      'x-cronus-headers': Buffer.from(['Content-Type: application/sdp', ''].join('\n')).toString('base64')
+    },
+    body: ['v=0', 'a=identity:private-player-assertion'].join('\n')
+  });
+  const response = await handleHttpProxy(request, {
+    logger: (event, details) => events.push({event, details}),
+    fetchImpl: async (_url, init) => {
+      assert.equal(init.method, 'POST');
+      assert.equal(init.headers['Content-Type'], 'application/sdp');
+      assert.match(Buffer.from(init.body).toString(), /private-player-assertion/);
+      return new Response(['v=0', 'a=fingerprint:sha-256 test'].join('\n'), {
+        status: 200,
+        headers: {'content-type': 'application/sdp'}
+      });
+    }
+  });
+  assert.equal(response.headers.get('x-cronus-status'), '200');
+  const start = events.find(item => item.event === 'http.upstream_start');
+  const finish = events.find(item => item.event === 'http.upstream_response');
+  assert.equal(start.details.signaling, 'nethernet');
+  assert.equal(start.details.path, '/v1/join/:networkId');
+  assert.equal(start.details.requestContentType, 'application/sdp');
+  assert.ok(start.details.requestBytes > 0);
+  assert.equal(finish.details.responseContentType, 'application/sdp');
+  assert.equal(JSON.stringify(events).includes(networkId), false);
+  assert.equal(JSON.stringify(events).includes('private-player-assertion'), false);
+});
+
+test('recognizes the NetherNet capability endpoint without logging response bodies', async () => {
+  const events = [];
+  const request = new Request('http://relay/__cronus/http', {
+    method: 'POST',
+    headers: {
+      'x-cronus-method': 'GET',
+      'x-cronus-url': Buffer.from('https://join.example:19132/v1/join').toString('base64'),
+      'x-cronus-headers': ''
+    }
+  });
+  const response = await handleHttpProxy(request, {
+    logger: (event, details) => events.push({event, details}),
+    fetchImpl: async () => new Response(JSON.stringify({name: 'Test', players: 2}), {
+      headers: {'content-type': 'application/json'}
+    })
+  });
+  assert.equal(response.headers.get('x-cronus-status'), '200');
+  assert.equal(events[0].details.path, '/v1/join');
+  assert.equal(events[0].details.signaling, 'nethernet');
+  assert.equal(events[1].details.responseContentType, 'application/json');
+  assert.equal(JSON.stringify(events).includes('Test'), false);
+});
