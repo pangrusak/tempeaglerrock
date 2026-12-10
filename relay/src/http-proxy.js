@@ -145,7 +145,8 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
               accepted: route.accepted === true,
               reason: typeof route.reason === 'string' ? route.reason.slice(0, 80) : null,
               candidateType: typeof route.candidateType === 'string' ? route.candidateType : null,
-              port: Number.isInteger(route.port) ? route.port : null
+              port: Number.isInteger(route.port) ? route.port : null,
+              authorization: typeof route.authorization === 'string' ? route.authorization : null
             };
           }
         } catch (error) {

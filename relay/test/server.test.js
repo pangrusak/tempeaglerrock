@@ -255,7 +255,7 @@ test('NetherNet SDP candidate replaces the default DNS port for the matching run
         {address: '8.8.8.8', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
       ]
     });
-    assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 52341});
+    assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 52341, authorization: 'signaling-dns'});
     await closed;
   });
 
@@ -304,7 +304,7 @@ test('NetherNet candidate routing rejects public IPs unrelated to the signaling 
     });
     await new Promise(resolve => ws.once('close', resolve));
   });
-  assert.deepEqual(route, {accepted: false, reason: 'no-public-candidate-matching-signaling-dns'});
+  assert.deepEqual(route, {accepted: false, reason: 'no-public-candidate-authorized-by-signaling-dns-or-host-allowlist'});
   assert.deepEqual(destination, {host: 'mc.example.net', address: '8.8.8.8', port: 19132});
 });
 
@@ -349,6 +349,53 @@ test('numeric candidate DNS lookups do not overwrite the pinned NetherNet UDP po
   assert.deepEqual(destination, {
     host: 'mc.example.net',
     address: '8.8.8.8',
+    port: 52341,
+    source: 'nethernet',
+    candidateType: 'srflx'
+  });
+});
+
+
+test('explicit UDP host allowlisting permits a public ICE candidate on a separate host IP', async () => {
+  const session = 'f3c0f4d1-6f19-4d28-a6a1-9a4e6a3f9d13';
+  let route;
+  let destination;
+  await withServer({
+    env: {CRONUS_UDP_ALLOWED_HOSTS: 'mc.example.net', CRONUS_UDP_ALLOWED_PORTS: '19132'},
+    resolveDnsImpl: async () => ['8.8.8.8'],
+    httpProxyImpl: async (_request, response, options) => {
+      await options.onNetherNetOffer({session, hostname: 'mc.example.net'});
+      route = await options.onNetherNetAnswer({
+        session,
+        hostname: 'mc.example.net',
+        candidates: [
+          {address: '1.1.1.1', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
+        ]
+      });
+      response.writeHead(200);
+      response.end('ok');
+    },
+    attachUdpProxyImpl(client, options) {
+      options.resolveDestination().then(value => {
+        destination = value;
+        client.close(1000, 'explicit candidate routed');
+      }).catch(error => client.close(1011, error.message));
+    }
+  }, async base => {
+    await fetch(base + '/__cronus/http', {method: 'POST', headers: {'x-cronus-session': session}});
+    const ws = new WebSocket(base.replace(/^http/, 'ws') + '/__cronus/udp?session=' + session);
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    await new Promise(resolve => ws.once('close', resolve));
+  });
+  assert.deepEqual(route, {
+    accepted: true, candidateType: 'srflx', port: 52341, authorization: 'explicit-host-allowlist'
+  });
+  assert.deepEqual(destination, {
+    host: 'mc.example.net',
+    address: '1.1.1.1',
     port: 52341,
     source: 'nethernet',
     candidateType: 'srflx'
