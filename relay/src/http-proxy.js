@@ -34,6 +34,34 @@ function parseHeaders(lines) {
   return headers;
 }
 
+
+function summarizeNetherNetSdp(value) {
+  const text = typeof value === 'string' ? value : '';
+  const candidateTypes = new Set();
+  const candidatePorts = new Set();
+  let candidateCount = 0;
+  for (const line of text.split(/\\r?\\n/)) {
+    if (!line.startsWith('a=candidate:')) continue;
+    const fields = line.slice(2).trim().split(/\\s+/);
+    if (fields[6] === 'typ' && fields[7]) candidateTypes.add(fields[7]);
+    const port = Number(fields[5]);
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) candidatePorts.add(port);
+    candidateCount++;
+  }
+  const sctpPortMatch = text.match(/^a=sctp-port:(\\d+)$/m);
+  return {
+    candidateCount,
+    candidateTypes: [...candidateTypes].sort(),
+    candidatePorts: [...candidatePorts].sort((a, b) => a - b),
+    fingerprintCount: (text.match(/^a=fingerprint:/gm) || []).length,
+    hasIdentity: /^a=identity:/m.test(text),
+    hasApplicationMedia: /^m=application\\s/m.test(text),
+    hasEndOfCandidates: /^a=end-of-candidates$/m.test(text),
+    hasIceOptionsTrickle: /^a=ice-options:.*\\btrickle\\b/m.test(text),
+    sctpPort: sctpPortMatch ? Number(sctpPortMatch[1]) : null
+  };
+}
+
 function validateUrl(raw, allowedHosts) {
   if (typeof raw !== 'string' || raw.length > MAX_URL) throw new Error('invalid destination');
   const url = new URL(raw);
@@ -62,8 +90,13 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
       ? (url.pathname === '/v1/join' ? '/v1/join' : '/v1/join/:networkId')
       : undefined;
     const requestContentType = Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type')?.[1] || null;
+    const sessionValid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers.get('x-cronus-session') || '');
+    const requestText = isNetherNetSignaling && requestContentType?.toLowerCase() === 'application/sdp' && body
+      ? new TextDecoder('utf-8', {fatal: false}).decode(body)
+      : '';
     signalingDetails = isNetherNetSignaling
-      ? {signaling: 'nethernet', path: diagnosticPath, requestContentType, requestBytes: body?.byteLength || 0}
+      ? {signaling: 'nethernet', path: diagnosticPath, sessionValid, requestContentType,
+          requestBytes: body?.byteLength || 0, ...(requestText ? {requestSdp: summarizeNetherNetSdp(requestText)} : {})}
       : {};
     logger('http.upstream_start', {method, hostname, ...signalingDetails});
     if (body && body.byteLength > MAX_BODY) throw new Error('request body too large');
@@ -74,8 +107,25 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     upstream.headers.forEach((value, name) => responseHeaders.push(`${name}: ${value}`));
     const bytes = new Uint8Array(await upstream.arrayBuffer());
     const responseContentType = upstream.headers.get('content-type');
+    let responseDetails = {};
+    if (isNetherNetSignaling && responseContentType?.toLowerCase().includes('application/sdp')) {
+      responseDetails.responseSdp = summarizeNetherNetSdp(new TextDecoder('utf-8', {fatal: false}).decode(bytes));
+    } else if (isNetherNetSignaling && url.pathname === '/v1/join' && responseContentType?.toLowerCase().includes('application/json')) {
+      try {
+        const metadata = JSON.parse(new TextDecoder('utf-8', {fatal: false}).decode(bytes));
+        responseDetails.serverMetadata = {
+          valid: typeof metadata?.name === 'string' && Number.isFinite(metadata?.protocol) &&
+            typeof metadata?.version === 'string' && Number.isFinite(metadata?.players) &&
+            Number.isFinite(metadata?.maxPlayers),
+          protocol: Number.isFinite(metadata?.protocol) ? metadata.protocol : null,
+          version: typeof metadata?.version === 'string' ? metadata.version.slice(0, 32) : null,
+          players: Number.isFinite(metadata?.players) ? metadata.players : null,
+          maxPlayers: Number.isFinite(metadata?.maxPlayers) ? metadata.maxPlayers : null
+        };
+      } catch { responseDetails.serverMetadata = {valid: false}; }
+    }
     logger('http.upstream_response', {method, hostname, status: upstream.status, bytes: bytes.byteLength, durationMs: Date.now() - startedAt,
-      ...signalingDetails, ...(isNetherNetSignaling ? {responseContentType} : {})});
+      ...signalingDetails, ...(isNetherNetSignaling ? {responseContentType, ...responseDetails} : {})});
     return new Response(bytes, {
       status: 200,
       headers: {'x-cronus-status': String(upstream.status), 'x-cronus-headers': Buffer.from(responseHeaders.join('\n')).toString('base64')}
