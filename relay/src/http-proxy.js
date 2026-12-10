@@ -48,7 +48,7 @@ function validateUrl(raw, allowedHosts) {
 
 export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = fetch, logger = () => {}} = {}) {
   const startedAt = Date.now();
-  let hostname = null, method = null;
+  let hostname = null, method = null, signalingDetails = {};
   try {
     method = request.headers.get('x-cronus-method');
     if (!allowedMethods.has(method)) throw new Error('invalid method');
@@ -57,12 +57,12 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     const headers = parseHeaders(decode(request.headers.get('x-cronus-headers') ?? '', 'headers', true));
     const body = method === 'GET' || method === 'HEAD' ? undefined : await request.arrayBuffer();
     // Record NetherNet signaling without exposing the opaque NetworkID or SDP identity assertion.
-    const isNetherNetSignaling = url.pathname === '/v1/join' || /^\\/v1\\/join\\/[^/]+\\/?$/.test(url.pathname);
+    const isNetherNetSignaling = url.pathname === '/v1/join' || /^\/v1\/join\/[^/]+\/?$/.test(url.pathname);
     const diagnosticPath = isNetherNetSignaling
       ? (url.pathname === '/v1/join' ? '/v1/join' : '/v1/join/:networkId')
       : undefined;
     const requestContentType = Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type')?.[1] || null;
-    const signalingDetails = isNetherNetSignaling
+    signalingDetails = isNetherNetSignaling
       ? {signaling: 'nethernet', path: diagnosticPath, requestContentType, requestBytes: body?.byteLength || 0}
       : {};
     logger('http.upstream_start', {method, hostname, ...signalingDetails});
@@ -83,7 +83,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
   } catch (error) {
     // Fetch errors often wrap the useful socket/TLS/DNS failure in error.cause.
     // Log only diagnostic fields: never request headers, bodies, or credentials.
-    logger('http.upstream_error', {method, hostname, durationMs: Date.now() - startedAt,
+    logger('http.upstream_error', {method, hostname, durationMs: Date.now() - startedAt, ...signalingDetails,
       name: error?.name || 'Error', message: String(error?.message || 'unknown error').slice(0, 160),
       causeName: error?.cause?.name || null, causeCode: error?.cause?.code || null,
       causeMessage: String(error?.cause?.message || '').slice(0, 160)});
