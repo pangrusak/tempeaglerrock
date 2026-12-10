@@ -195,6 +195,25 @@ export function createRelayServer({
       return;
     }
 
+    if (pathname === '/__cronus/status' && request.method === 'GET') {
+      if (!applyCors(request, response)) {
+        response.writeHead(403); response.end('origin not allowed'); return;
+      }
+      response.writeHead(200, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store'});
+      response.end(JSON.stringify({
+        service: 'cronus-relay',
+        version: 'nethernet-candidate-routing-v1',
+        commit: env.RAILWAY_GIT_COMMIT_SHA || null,
+        features: {
+          sessionCorrelatedSignaling: true,
+          netherNetCandidateRouting: true,
+          numericIpv4Dns: true,
+          legacyRakNetFallback: true
+        }
+      }));
+      return;
+    }
+
     if (pathname === '/__cronus/dns' && request.method === 'GET') {
       if (!applyCors(request, response)) {
         response.writeHead(403); response.end('origin not allowed'); return;
