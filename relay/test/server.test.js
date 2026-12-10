@@ -160,3 +160,47 @@ test('UDP host and port environment policies reach the UDP handler', async () =>
   assert.deepEqual(received.allowedHosts, ['server.example', 'other.example']);
   assert.deepEqual(received.allowedPorts, ['19132', '20000']);
 });
+
+test('DNS endpoint applies CORS and binds the lookup to the UDP session', async () => {
+  let destination;
+  const session = 'd9fcbf14-0d92-4e72-a8ad-18b29e30d8b1';
+  await withServer({
+    env: {CRONUS_ALLOWED_ORIGINS: '*', CRONUS_UDP_ALLOWED_HOSTS: '*'},
+    resolveDnsImpl: async (hostname, v6) => {
+      assert.equal(hostname, 'mc.example.net');
+      assert.equal(v6, 0);
+      return ['8.8.8.8'];
+    },
+    attachUdpProxyImpl(client, options) {
+      options.resolveDestination().then(value => {
+        destination = value;
+        client.close(1000, 'test complete');
+      }).catch(error => client.close(1011, error.message));
+    }
+  }, async (base) => {
+    const dnsResponse = await fetch(base + '/__cronus/dns?name=mc.example.net&v6=0&session=' + session, {
+      headers: {Origin: 'https://any-game.example'}
+    });
+    assert.equal(dnsResponse.status, 200);
+    assert.equal(dnsResponse.headers.get('access-control-allow-origin'), 'https://any-game.example');
+    assert.deepEqual(await dnsResponse.json(), ['8.8.8.8']);
+    const ws = new WebSocket(base.replace(/^http/, 'ws') + '/__cronus/udp?session=' + session, {
+      headers: {Origin: 'https://any-game.example'}
+    });
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    await new Promise(resolve => ws.once('close', resolve));
+  });
+  assert.deepEqual(destination, {host: 'mc.example.net', address: '8.8.8.8', port: 19132});
+});
+
+test('DNS endpoint rejects a disallowed browser origin', async () => {
+  await withServer({env: {CRONUS_CORS_ORIGINS: 'https://eaglerrock.vercel.app'}}, async (base) => {
+    const response = await fetch(base + '/__cronus/dns?name=mc.example.net&v6=0', {
+      headers: {Origin: 'https://other.example'}
+    });
+    assert.equal(response.status, 403);
+  });
+});
