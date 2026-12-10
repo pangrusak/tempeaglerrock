@@ -71,7 +71,7 @@ export function createRelayServer({
   function publishDnsDestination(session, hostname, addresses) {
     if (!SESSION_PATTERN.test(session || '') || !addresses.length) return;
     const current = dnsSessions.get(session);
-    if (current?.source === 'nethernet' && current.expiresAt > Date.now()) return;
+    if (current?.source === 'nethernet' && current.host === hostname && current.expiresAt > Date.now() && addresses.includes(current.address)) return;
     const target = {
       host: hostname,
       address: addresses[0],
@@ -87,8 +87,6 @@ export function createRelayServer({
 
   function markNetherNetPending(session) {
     if (!SESSION_PATTERN.test(session || '')) return;
-    const current = dnsSessions.get(session);
-    if (current?.source === 'nethernet') dnsSessions.delete(session);
     netherNetPending.delete(session);
     netherNetPending.set(session, Date.now() + dnsSessionWaitMs + 15000);
     while (netherNetPending.size > MAX_DNS_SESSIONS) netherNetPending.delete(netherNetPending.keys().next().value);
@@ -162,6 +160,7 @@ export function createRelayServer({
       dnsWaiters.set(session, waiters);
       timer = setTimeout(() => {
         cleanup();
+        netherNetPending.delete(session);
         const fallback = dnsSessions.get(session);
         if (fallback && fallback.expiresAt > Date.now()) {
           resolveTarget(destinationForGuest(fallback));
