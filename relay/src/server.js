@@ -98,9 +98,14 @@ export function createRelayServer({
     }
     const resolvedAddresses = net.isIPv4(hostname) ? [hostname] : await resolveDnsImpl(hostname, 0);
     const dnsSet = new Set(resolvedAddresses);
+    const normalizedHostname = hostname.toLowerCase().replace(/\\.$/, '');
+    const explicitlyAllowedHost = udpAllowedHosts.some(item =>
+      item !== '*' && String(item).toLowerCase().replace(/\\.$/, '') === normalizedHostname
+    );
     const ordered = [...candidates].sort((a, b) => b.priority - a.priority);
     for (const candidate of ordered) {
-      if (!dnsSet.has(candidate.address)) continue;
+      const dnsAuthorized = dnsSet.has(candidate.address);
+      if (!dnsAuthorized && !explicitlyAllowedHost) continue;
       try {
         const resolved = await resolveUdpTarget(
           {host: hostname, address: candidate.address, port: candidate.port},
@@ -121,9 +126,15 @@ export function createRelayServer({
         logger('udp.nethernet_candidate_pinned', {
           hostname,
           candidateType: candidate.type,
-          port: candidate.port
+          port: candidate.port,
+          authorization: dnsAuthorized ? 'signaling-dns' : 'explicit-host-allowlist'
         });
-        return {accepted: true, candidateType: candidate.type, port: candidate.port};
+        return {
+          accepted: true,
+          candidateType: candidate.type,
+          port: candidate.port,
+          authorization: dnsAuthorized ? 'signaling-dns' : 'explicit-host-allowlist'
+        };
       } catch (error) {
         logger('udp.nethernet_candidate_rejected', {
           hostname,
@@ -133,7 +144,7 @@ export function createRelayServer({
         });
       }
     }
-    return {accepted: false, reason: 'no-public-candidate-matching-signaling-dns'};
+    return {accepted: false, reason: 'no-public-candidate-authorized-by-signaling-dns-or-host-allowlist'};
   }
 
   function waitForDnsDestination(session) {
