@@ -144,6 +144,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
           const route = await onNetherNetAnswer({
             session: networkSession,
             hostname,
+            secure: url.protocol === 'https:',
             candidates: extractNetherNetCandidates(responseSdp)
           });
           if (route && typeof route === 'object') {
