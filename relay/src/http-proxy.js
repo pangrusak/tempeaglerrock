@@ -40,24 +40,24 @@ function summarizeNetherNetSdp(value) {
   const candidateTypes = new Set();
   const candidatePorts = new Set();
   let candidateCount = 0;
-  for (const line of text.split(/\\r?\\n/)) {
+  for (const line of text.split(/\r?\n/)) {
     if (!line.startsWith('a=candidate:')) continue;
-    const fields = line.slice(2).trim().split(/\\s+/);
+    const fields = line.slice(2).trim().split(/\s+/);
     if (fields[6] === 'typ' && fields[7]) candidateTypes.add(fields[7]);
     const port = Number(fields[5]);
     if (Number.isInteger(port) && port >= 1 && port <= 65535) candidatePorts.add(port);
     candidateCount++;
   }
-  const sctpPortMatch = text.match(/^a=sctp-port:(\\d+)$/m);
+  const sctpPortMatch = text.match(/^a=sctp-port:(\d+)$/m);
   return {
     candidateCount,
     candidateTypes: [...candidateTypes].sort(),
     candidatePorts: [...candidatePorts].sort((a, b) => a - b),
     fingerprintCount: (text.match(/^a=fingerprint:/gm) || []).length,
     hasIdentity: /^a=identity:/m.test(text),
-    hasApplicationMedia: /^m=application\\s/m.test(text),
+    hasApplicationMedia: /^m=application\s/m.test(text),
     hasEndOfCandidates: /^a=end-of-candidates$/m.test(text),
-    hasIceOptionsTrickle: /^a=ice-options:.*\\btrickle\\b/m.test(text),
+    hasIceOptionsTrickle: /^a=ice-options:.*\btrickle\b/m.test(text),
     sctpPort: sctpPortMatch ? Number(sctpPortMatch[1]) : null
   };
 }
