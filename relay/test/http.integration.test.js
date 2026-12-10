@@ -356,4 +356,6 @@ test('recovers the runtime session from the encoded Cronus header block and neve
   assert.equal(response.headers.get('x-cronus-status'), '200');
   assert.equal(offerSession, session);
   assert.equal(answerSession, session);
+  const start = events.find(item => item.event === 'http.upstream_start');
+  assert.equal(start.details.sessionSource, 'encoded-header-block');
 });
