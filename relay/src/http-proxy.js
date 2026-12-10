@@ -39,7 +39,7 @@ function validateUrl(raw, allowedHosts) {
   const url = new URL(raw);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) throw new Error('invalid destination');
   const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
-  const exactMatch = allowedHosts.some((host) => host.toLowerCase().replace(/\.$/, '') === hostname);
+  const exactMatch = allowedHosts.some((host) => host === '*' || host.toLowerCase().replace(/\.$/, '') === hostname);
   const trustedProviderMatch = trustedHostSuffixes.some((suffix) => hostname === suffix || hostname.endsWith('.' + suffix));
   const bedrockPortRequest = url.port === '19132';
   if (!bedrockPortRequest && !exactMatch && !trustedProviderMatch && !trustedExactHosts.has(hostname)) throw new Error('destination host not allowlisted');
