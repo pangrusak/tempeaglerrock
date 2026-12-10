@@ -23,7 +23,7 @@ jobs:
               const status = JSON.parse(process.env.STATUS_JSON);
               const expected = process.env.EXPECTED_COMMIT;
               const commit = status.commit;
-              const commitMatches = typeof commit === "string" &&
+              const commitMatches = typeof commit === "string" && commit.length > 0 &&
                 (commit === expected || expected.startsWith(commit) || commit.startsWith(expected));
               if (status.version !== "nethernet-candidate-routing-v1" ||
                   !commitMatches ||
