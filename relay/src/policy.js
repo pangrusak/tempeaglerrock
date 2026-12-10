@@ -3,7 +3,7 @@ import net from 'node:net';
 
 const MAX_URL = 2048;
 const MAX_HEADER_COUNT = 32;
-const MAX_HEADER_VALUE_LENGTH = 512;
+const MAX_HEADER_VALUE_LENGTH = 8192;
 const allowedHeaders = new Set([
   'accept',
   'accept-language',
