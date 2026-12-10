@@ -45,6 +45,20 @@ test('rejects malformed, duplicate, excessive, and unapproved header pairs', () 
   assert.throws(() => sanitizeHeaders(Array.from({length: 33}, (_, i) => [`x-${i}`, 'x'])), /too many headers/);
 });
 
+test('reports rejected header metadata without exposing header values', () => {
+  const rejected = [];
+  assert.throws(() => sanitizeHeaders([
+    ['Authorization', 'x'.repeat(513)]
+  ], details => rejected.push(details)), /header not allowed/);
+  assert.deepEqual(rejected, [{
+    headerName: 'Authorization',
+    reason: 'value_too_long',
+    valueType: 'string',
+    valueLength: 513
+  }]);
+  assert.equal(JSON.stringify(rejected).includes('x'.repeat(20)), false);
+});
+
 test('requires an exact host allowlist entry', async () => {
   await assert.rejects(validateDestination('wss://example.com', publicLookup));
   await assert.rejects(validateDestination('wss://sub.example.com', publicLookup, allowed));
