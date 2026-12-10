@@ -70,7 +70,8 @@ export function attachUdpProxy(client, {
   connectTimeoutMs = CONNECT_TIMEOUT_MS,
   idleTimeoutMs = IDLE_TIMEOUT_MS,
   allowedHosts = ['*'],
-  allowedPorts = ['19132']
+  allowedPorts = ['19132'],
+  logger = () => {}
 } = {}) {
   let socket;
   let configured = false;
@@ -88,9 +89,12 @@ export function attachUdpProxy(client, {
     clearTimeout(connectTimer);
     clearTimeout(idleTimer);
   };
+  let outboundPackets = 0, inboundPackets = 0, outboundBytes = 0, inboundBytes = 0;
+  const log = (event, details = {}) => logger(event, details);
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    log('udp.closed', {outboundPackets, outboundBytes, inboundPackets, inboundBytes});
     clearTimers();
     if (socket) {
       try { socket.close(); } catch {}
@@ -98,6 +102,7 @@ export function attachUdpProxy(client, {
     }
   };
   const fail = (code = 1008, reason = 'UDP relay closed') => {
+    log('udp.failure', {closeCode: code, reason: String(reason).slice(0, 120)});
     cleanup();
     if (client.readyState === client.OPEN) client.close(code, reason);
   };
@@ -134,24 +139,41 @@ export function attachUdpProxy(client, {
       return fail(1008, 'UDP rate limit exceeded');
     }
     socket.send(bytes, error => {
-      if (error) fail(1011, 'UDP send failed');
+      if (error) {
+        log('udp.send_error', {name: error.name, code: error.code, message: String(error.message || '').slice(0, 120)});
+        fail(1011, 'UDP send failed');
+        return;
+      }
+      outboundPackets++;
+      outboundBytes += bytes.length;
+      if (outboundPackets === 1 || outboundPackets % 64 === 0) log('udp.outbound', {packets: outboundPackets, bytes: outboundBytes});
     });
     touch();
   };
 
   const configure = async target => {
+    log('udp.destination_resolving', {hostname: target?.host || null, hasPinnedAddress: Boolean(target?.address), port: target?.port || null});
     const resolved = await resolveUdpTarget(target, lookup, {allowedHosts, allowedPorts});
     if (closed || client.readyState !== client.OPEN) return;
+    log('udp.destination_resolved', {hostname: resolved.host, address: resolved.address, port: resolved.port});
     socket = createSocket('udp4');
-    socket.on('error', () => fail(1011, 'UDP socket failure'));
+    log('udp.socket_created', {family: 'udp4'});
+    socket.on('error', error => {
+      log('udp.socket_error', {name: error?.name, code: error?.code, message: String(error?.message || '').slice(0, 120)});
+      fail(1011, 'UDP socket failure');
+    });
     socket.on('message', message => {
       if (closed || client.readyState !== client.OPEN) return;
+      inboundPackets++;
+      inboundBytes += message.length;
+      if (inboundPackets === 1 || inboundPackets % 64 === 0) log('udp.inbound', {packets: inboundPackets, bytes: inboundBytes});
       touch();
       client.send(message, {binary: true});
     });
     socket.connect(resolved.port, resolved.address, () => {
       if (closed) return;
       configured = true;
+      log('udp.socket_connected', {address: resolved.address, port: resolved.port});
       clearTimeout(connectTimer);
       touch();
       for (const bytes of queue.splice(0)) sendDatagram(bytes);
@@ -166,6 +188,7 @@ export function attachUdpProxy(client, {
     if (closed) return;
     const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);
     if (!configured && !configuring && !destination && resolveDestination && isBinary) {
+      log('udp.first_datagram', {bytes: bytes.length});
       configuring = true;
       if (!queueDatagram(bytes)) return;
       Promise.resolve().then(resolveDestination).then(configure).catch(error => {
@@ -197,8 +220,12 @@ export function attachUdpProxy(client, {
   });
 
   client.on('close', cleanup);
-  client.on('error', cleanup);
+  client.on('error', error => {
+    log('udp.client_error', {name: error?.name, code: error?.code, message: String(error?.message || '').slice(0, 120)});
+    cleanup();
+  });
 
+  log('udp.client_attached', {hasExplicitDestination: Boolean(destination), hasDnsSessionResolver: Boolean(resolveDestination)});
   if (destination) {
     configuring = true;
     configure(destination).catch(() => fail(1008, 'invalid UDP destination'));
