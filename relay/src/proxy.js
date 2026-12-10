@@ -77,11 +77,11 @@ export function attachProxy(client, {
               const candidate = Array.isArray(entry) ? entry[0] :
                 entry && typeof entry === 'object' ? (entry.name ?? entry.key) : null;
               return typeof candidate === 'string'
-                ? candidate.slice(0, 80).replace(/[^\\x21-\\x7E]/g, '?')
+                ? candidate.slice(0, 80).replace(/[^\x21-\x7E]/g, '?')
                 : `<${Array.isArray(entry) ? 'pair' : typeof entry}>`;
             })
           : rawHeaders && typeof rawHeaders === 'object'
-            ? Object.keys(rawHeaders).slice(0, 16).map(key => String(key).slice(0, 80).replace(/[^\\x21-\\x7E]/g, '?'))
+            ? Object.keys(rawHeaders).slice(0, 16).map(key => String(key).slice(0, 80).replace(/[^\x21-\x7E]/g, '?'))
             : [];
         const headerShape = Array.isArray(rawHeaders)
           ? rawHeaders.slice(0, 8).map(entry => Array.isArray(entry)
