@@ -199,9 +199,9 @@ test('logs NetherNet signaling stage without exposing NetworkID or SDP contents'
     headers: {
       'x-cronus-method': 'POST',
       'x-cronus-url': Buffer.from(`https://join.example:19132/v1/join/${networkId}`).toString('base64'),
-      'x-cronus-headers': Buffer.from('Content-Type: application/sdp\\n').toString('base64')
+      'x-cronus-headers': Buffer.from(['Content-Type: application/sdp', ''].join('\n')).toString('base64')
     },
-    body: 'v=0\\na=identity:private-player-assertion'
+    body: ['v=0', 'a=identity:private-player-assertion'].join('\n')
   });
   const response = await handleHttpProxy(request, {
     logger: (event, details) => events.push({event, details}),
@@ -209,7 +209,7 @@ test('logs NetherNet signaling stage without exposing NetworkID or SDP contents'
       assert.equal(init.method, 'POST');
       assert.equal(init.headers['Content-Type'], 'application/sdp');
       assert.match(Buffer.from(init.body).toString(), /private-player-assertion/);
-      return new Response('v=0\\na=fingerprint:sha-256 test', {
+      return new Response(['v=0', 'a=fingerprint:sha-256 test'].join('\n'), {
         status: 200,
         headers: {'content-type': 'application/sdp'}
       });
