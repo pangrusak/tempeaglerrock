@@ -41,7 +41,7 @@ test('rejects malformed, duplicate, excessive, and unapproved header pairs', () 
   assert.throws(() => sanitizeHeaders([['Authorization', 'one'], ['authorization', 'two']]), /duplicate header/);
   assert.throws(() => sanitizeHeaders([['x-forwarded-for', '127.0.0.1']]), /header not allowed/);
   assert.throws(() => sanitizeHeaders([['Authorization', 42]]), /header not allowed/);
-  assert.throws(() => sanitizeHeaders([['Authorization', 'x\\r\\nInjected: y']]), /header not allowed/);
+  assert.throws(() => sanitizeHeaders([['Authorization', 'x\r\nInjected: y']]), /header not allowed/);
   assert.throws(() => sanitizeHeaders(Array.from({length: 33}, (_, i) => [`x-${i}`, 'x'])), /too many headers/);
 });
 
@@ -75,5 +75,5 @@ test('rejects non-websocket, credentialed, and private destinations while preser
 
 test('rejects unsafe headers', () => {
   assert.throws(() => sanitizeHeaders({'x-forwarded-for': '127.0.0.1'}));
-  assert.throws(() => sanitizeHeaders({Authorization: 'x\\r\\nInjected: y'}));
+  assert.throws(() => sanitizeHeaders({Authorization: 'x\r\nInjected: y'}));
 });
