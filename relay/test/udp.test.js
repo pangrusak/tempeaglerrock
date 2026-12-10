@@ -73,3 +73,17 @@ test('UDP WebSocket rejects malformed setup and never opens a socket', async () 
   assert.equal(opened, false);
   assert.equal(client.closeInfo?.code, 1008);
 });
+\ntest('UDP wildcard permits arbitrary public hostnames and configured ports', async () => {
+  const target = await resolveUdpTarget(
+    {host: 'any-server.example', port: 20000},
+    async () => [{address: '8.8.8.8', family: 4}],
+    {allowedHosts: ['*'], allowedPorts: ['*']}
+  );
+  assert.deepEqual(target, {host: 'any-server.example', address: '8.8.8.8', port: 20000});
+});
+
+test('UDP explicit host and port policies reject destinations outside configuration', async () => {
+  const lookup = async () => [{address: '8.8.8.8', family: 4}];
+  await assert.rejects(resolveUdpTarget({host: 'other.example', port: 19132}, lookup, {allowedHosts: ['mc.example'], allowedPorts: ['19132']}), /not allowlisted/);
+  await assert.rejects(resolveUdpTarget({host: 'mc.example', port: 20000}, lookup, {allowedHosts: ['mc.example'], allowedPorts: ['19132']}), /port not allowlisted/);
+});
