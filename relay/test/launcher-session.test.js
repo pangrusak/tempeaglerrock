@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
 
 const root = new URL('../../', import.meta.url);
 const index = readFileSync(new URL('index.html', root), 'utf8');
