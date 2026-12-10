@@ -305,5 +305,5 @@ test('NetherNet candidate routing rejects public IPs unrelated to the signaling 
     await new Promise(resolve => ws.once('close', resolve));
   });
   assert.deepEqual(route, {accepted: false, reason: 'no-public-candidate-matching-signaling-dns'});
-  assert.deepEqual(destination, {host: 'mc.example.net', address: '8.8.8.8', port: 19132, source: 'dns', candidateType: undefined});
+  assert.deepEqual(destination, {host: 'mc.example.net', address: '8.8.8.8', port: 19132});
 });
