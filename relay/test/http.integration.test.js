@@ -68,7 +68,7 @@ test('rejects a Cronus HTTP destination outside the allowlist', async () => {
 });
 
 
-async function requestTo(url, fetchImpl = async () => new Response('ok')) {
+async function requestTo(url, fetchImpl = async () => new Response('ok'), allowedHosts = []) {
   const request = new Request('http://relay/__cronus/http', {
     method: 'POST',
     headers: {
@@ -77,7 +77,7 @@ async function requestTo(url, fetchImpl = async () => new Response('ok')) {
       'x-cronus-headers': Buffer.from('\n').toString('base64')
     }
   });
-  return handleHttpProxy(request, {allowedHosts: [], fetchImpl});
+  return handleHttpProxy(request, {allowedHosts, fetchImpl});
 }
 
 test('automatically permits official Xbox Live service subdomains', async () => {
@@ -163,3 +163,4 @@ test('does not automatically follow upstream redirects', async () => {
   assert.equal(response.headers.get('x-cronus-status'), '302');
   assert.equal(fetchCount, 1);
 });
+\ntest('wildcard permits arbitrary HTTP and HTTPS destination hostnames', async () => {\n  for (const url of ['https://arbitrary.example/path', 'http://another.example:8080/api']) {\n    const response = await requestTo(url, async () => new Response('ok'), ['*']);\n    assert.equal(response.status, 200);\n  }\n});\n
