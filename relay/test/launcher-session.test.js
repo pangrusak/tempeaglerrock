@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {Script} from 'node:vm';
 
 const root = new URL('../../', import.meta.url);
 const index = readFileSync(new URL('index.html', root), 'utf8');
@@ -23,4 +24,12 @@ test('service worker integrity metadata matches the generated launcher bytes', (
   assert.ok(expectedHash);
   assert.equal(Buffer.byteLength(index), expectedBytes);
   assert.equal(createHash('sha256').update(index).digest('hex'), expectedHash);
+});
+
+test('generated launcher bridge inline script remains valid JavaScript', () => {
+  const bridgeScript = [...index.matchAll(/<script\\b[^>]*>([\\s\\S]*?)<\\/script>/gi)]
+    .map(match => match[1])
+    .find(source => source.includes('const sessionLiteral = JSON.stringify(netSession);'));
+  assert.ok(bridgeScript, 'session-aware bridge script must exist');
+  assert.doesNotThrow(() => new Script(bridgeScript, {filename: 'index.html bridge'}));
 });
