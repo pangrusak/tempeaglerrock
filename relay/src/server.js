@@ -2,6 +2,7 @@ import http from 'node:http';
 import {WebSocketServer} from 'ws';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
+import net from 'node:net';
 import {attachProxy} from './proxy.js';
 import {handleNodeHttpProxy} from './http-proxy.js';
 import {resolveDns} from './dns.js';
@@ -79,14 +80,16 @@ export function createRelayServer({
     if (!SESSION_PATTERN.test(session || '')) return;
     const current = dnsSessions.get(session);
     if (current?.source === 'nethernet') dnsSessions.delete(session);
+    netherNetPending.delete(session);
     netherNetPending.set(session, Date.now() + dnsSessionWaitMs + 15000);
+    while (netherNetPending.size > MAX_DNS_SESSIONS) netherNetPending.delete(netherNetPending.keys().next().value);
   }
 
   async function publishNetherNetCandidate({session, hostname, candidates}) {
     if (!SESSION_PATTERN.test(session || '') || !Array.isArray(candidates) || !candidates.length) {
       return {accepted: false, reason: 'no-session-or-candidates'};
     }
-    const resolvedAddresses = await resolveDnsImpl(hostname, 0);
+    const resolvedAddresses = net.isIPv4(hostname) ? [hostname] : await resolveDnsImpl(hostname, 0);
     const dnsSet = new Set(resolvedAddresses);
     const ordered = [...candidates].sort((a, b) => b.priority - a.priority);
     for (const candidate of ordered) {
