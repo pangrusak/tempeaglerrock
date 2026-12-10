@@ -27,7 +27,7 @@ test('service worker integrity metadata matches the generated launcher bytes', (
 });
 
 test('generated launcher bridge inline script remains valid JavaScript', () => {
-  const bridgeScript = [...index.matchAll(/<script\\b[^>]*>([\\s\\S]*?)<\\/script>/gi)]
+  const bridgeScript = [...index.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)]
     .map(match => match[1])
     .find(source => source.includes('const sessionLiteral = JSON.stringify(netSession);'));
   assert.ok(bridgeScript, 'session-aware bridge script must exist');
