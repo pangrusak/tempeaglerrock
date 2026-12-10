@@ -11,12 +11,28 @@ function csv(value) {
   return String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
 }
 
-export function createRelayServer({env = process.env, attachProxyImpl = attachProxy, attachUdpProxyImpl = attachUdpProxy, httpProxyImpl = handleNodeHttpProxy} = {}) {
+const SESSION_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DNS_SESSION_TTL_MS = 120000;
+const MAX_DNS_SESSIONS = 10000;
+
+export function createRelayServer({
+  env = process.env,
+  attachProxyImpl = attachProxy,
+  attachUdpProxyImpl = attachUdpProxy,
+  httpProxyImpl = handleNodeHttpProxy,
+  resolveDnsImpl = resolveDns,
+  dnsSessionWaitMs = 5000
+} = {}) {
   const allowedHosts = csv(env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
   const httpAllowedHosts = csv(env.CRONUS_HTTP_ALLOWED_HOSTS || env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
   const allowedOrigins = new Set(csv(env.CRONUS_CORS_ORIGINS ?? env.CRONUS_ALLOWED_ORIGINS ?? 'https://eaglerrock.vercel.app'));
   const udpAllowedHosts = csv(env.CRONUS_UDP_ALLOWED_HOSTS ?? '*');
   const udpAllowedPorts = csv(env.CRONUS_UDP_ALLOWED_PORTS ?? '19132');
+  const configuredUdpPort = Number(env.CRONUS_UDP_DEFAULT_PORT || 19132);
+  const udpDefaultPort = Number.isInteger(configuredUdpPort) && configuredUdpPort >= 1 && configuredUdpPort <= 65535
+    ? configuredUdpPort : 19132;
+  const dnsSessions = new Map();
+  const dnsWaiters = new Map();
 
   function originAllowed(origin) {
     return !origin || allowedOrigins.has('*') || allowedOrigins.has(origin);
@@ -28,17 +44,61 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
     if (!origin) return true;
     response.setHeader('Access-Control-Allow-Origin', origin);
     response.setHeader('Vary', 'Origin');
-    response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     response.setHeader('Access-Control-Allow-Headers', 'content-type, x-cronus-method, x-cronus-url, x-cronus-headers');
     response.setHeader('Access-Control-Expose-Headers', 'x-cronus-status, x-cronus-headers, x-cronus-error');
     response.setHeader('Access-Control-Max-Age', '600');
     return true;
   }
 
+  function publishDnsDestination(session, hostname, addresses) {
+    if (!SESSION_PATTERN.test(session || '') || !addresses.length) return;
+    const target = {
+      host: hostname,
+      address: addresses[0],
+      port: udpDefaultPort,
+      expiresAt: Date.now() + DNS_SESSION_TTL_MS
+    };
+    dnsSessions.delete(session);
+    dnsSessions.set(session, target);
+    while (dnsSessions.size > MAX_DNS_SESSIONS) dnsSessions.delete(dnsSessions.keys().next().value);
+    const waiters = dnsWaiters.get(session);
+    if (waiters) for (const notify of [...waiters]) notify(target);
+  }
+
+  function waitForDnsDestination(session) {
+    const current = dnsSessions.get(session);
+    if (current && current.expiresAt > Date.now()) {
+      return Promise.resolve({host: current.host, address: current.address, port: current.port});
+    }
+    if (current) dnsSessions.delete(session);
+    return new Promise((resolveTarget, reject) => {
+      let timer;
+      const waiters = dnsWaiters.get(session) || new Set();
+      const cleanup = () => {
+        clearTimeout(timer);
+        waiters.delete(notify);
+        if (!waiters.size) dnsWaiters.delete(session);
+      };
+      const notify = target => {
+        cleanup();
+        resolveTarget({host: target.host, address: target.address, port: target.port});
+      };
+      waiters.add(notify);
+      dnsWaiters.set(session, waiters);
+      timer = setTimeout(() => {
+        cleanup();
+        reject(new Error('no DNS destination was observed for this UDP session'));
+      }, dnsSessionWaitMs);
+      timer.unref?.();
+    });
+  }
+
   const server = http.createServer(async (request, response) => {
-    let pathname;
-    try { pathname = new URL(request.url, 'http://relay').pathname; }
+    let url;
+    try { url = new URL(request.url, 'http://relay'); }
     catch { response.writeHead(400); response.end('Bad Request'); return; }
+    const pathname = url.pathname;
 
     if (pathname === '/healthz' && request.method === 'GET') {
       response.writeHead(200, {'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store'});
@@ -47,8 +107,12 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
     }
 
     if (pathname === '/__cronus/dns' && request.method === 'GET') {
-      const url = new URL(request.url, 'http://relay');
-      const addresses = await resolveDns(url.searchParams.get('name'), Number(url.searchParams.get('v6') || 0));
+      if (!applyCors(request, response)) {
+        response.writeHead(403); response.end('origin not allowed'); return;
+      }
+      const hostname = url.searchParams.get('name');
+      const addresses = await resolveDnsImpl(hostname, Number(url.searchParams.get('v6') || 0));
+      publishDnsDestination(url.searchParams.get('session'), hostname, addresses);
       response.writeHead(200, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store'});
       response.end(JSON.stringify(addresses));
       return;
@@ -87,7 +151,13 @@ export function createRelayServer({env = process.env, attachProxyImpl = attachPr
       const host = url.searchParams.get('host');
       const port = url.searchParams.get('port');
       const destination = host === null && port === null ? undefined : {host, port: Number(port)};
-      wss.handleUpgrade(request, socket, head, client => attachUdpProxyImpl(client, {destination, allowedHosts: udpAllowedHosts, allowedPorts: udpAllowedPorts}));
+      const session = url.searchParams.get('session');
+      const resolveDestination = SESSION_PATTERN.test(session || '')
+        ? () => waitForDnsDestination(session)
+        : undefined;
+      wss.handleUpgrade(request, socket, head, client => attachUdpProxyImpl(client, {
+        destination, resolveDestination, allowedHosts: udpAllowedHosts, allowedPorts: udpAllowedPorts
+      }));
       return;
     }
 
