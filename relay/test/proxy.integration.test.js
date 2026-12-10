@@ -80,13 +80,23 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   const clientMessages = on(client, 'message');
   client.send(JSON.stringify({
     url: 'wss://allowed.example/socket?session=test',
-    headers: {Authorization: 'Bearer test'}
+    headers: [
+      ['Accept-Language', 'en-US'],
+      ['Authorization', 'Bearer test'],
+      ['Signature', 'signature-test'],
+      ['User-Agent', 'Cronus integration test'],
+      ['Sec-WebSocket-Protocol', 'cronus-test']
+    ]
   }));
 
   const textFrame = (await clientMessages.next()).value;
   const binaryFrame = (await clientMessages.next()).value;
   assert.equal(upstreamRequest.url, '/socket?session=test');
   assert.equal(upstreamRequest.headers.authorization, 'Bearer test');
+  assert.equal(upstreamRequest.headers['accept-language'], 'en-US');
+  assert.equal(upstreamRequest.headers.signature, 'signature-test');
+  assert.equal(upstreamRequest.headers['user-agent'], 'Cronus integration test');
+  assert.equal(upstreamRequest.headers['sec-websocket-protocol'], 'cronus-test');
   assert.equal(textFrame[0].toString(), 'upstream-text');
   assert.equal(textFrame[1], false);
   assert.deepEqual(textFrame[0], Buffer.from('upstream-text'));

@@ -19,6 +19,32 @@ test('accepts allowlisted ws/wss destinations and pins the resolved address', as
   assert.deepEqual(sanitizeHeaders({Authorization: 'Bearer x', 'user-agent': 'cronus'}), {Authorization: 'Bearer x', 'user-agent': 'cronus'});
 });
 
+test('normalizes Cronus WebSocket header pair arrays with a narrow allowlist', () => {
+  assert.deepEqual(sanitizeHeaders([
+    ['Accept-Language', 'en-US'],
+    ['Authorization', 'Bearer token'],
+    ['Signature', 'signature-value'],
+    ['User-Agent', 'Cronus'],
+    ['Sec-WebSocket-Protocol', 'chat']
+  ]), {
+    'Accept-Language': 'en-US',
+    Authorization: 'Bearer token',
+    Signature: 'signature-value',
+    'User-Agent': 'Cronus',
+    'Sec-WebSocket-Protocol': 'chat'
+  });
+});
+
+test('rejects malformed, duplicate, excessive, and unapproved header pairs', () => {
+  assert.throws(() => sanitizeHeaders([['Authorization', 'x', 'extra']]), /invalid header pair/);
+  assert.throws(() => sanitizeHeaders([['Authorization']]), /invalid header pair/);
+  assert.throws(() => sanitizeHeaders([['Authorization', 'one'], ['authorization', 'two']]), /duplicate header/);
+  assert.throws(() => sanitizeHeaders([['x-forwarded-for', '127.0.0.1']]), /header not allowed/);
+  assert.throws(() => sanitizeHeaders([['Authorization', 42]]), /header not allowed/);
+  assert.throws(() => sanitizeHeaders([['Authorization', 'x\r\nInjected: y']]), /header not allowed/);
+  assert.throws(() => sanitizeHeaders(Array.from({length: 33}, (_, i) => [`x-${i}`, 'x'])), /too many headers/);
+});
+
 test('requires an exact host allowlist entry', async () => {
   await assert.rejects(validateDestination('wss://example.com', publicLookup));
   await assert.rejects(validateDestination('wss://sub.example.com', publicLookup, allowed));

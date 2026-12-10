@@ -2,7 +2,18 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 
 const MAX_URL = 2048;
-const allowedHeaders = new Set(['authorization', 'user-agent', 'accept', 'origin', 'x-request-id']);
+const MAX_HEADER_COUNT = 32;
+const MAX_HEADER_VALUE_LENGTH = 512;
+const allowedHeaders = new Set([
+  'accept',
+  'accept-language',
+  'authorization',
+  'origin',
+  'signature',
+  'sec-websocket-protocol',
+  'user-agent',
+  'x-request-id'
+]);
 
 function publicAddress(address) {
   const version = net.isIP(address);
@@ -58,11 +69,34 @@ export function pinnedLookup(address, family) {
 }
 
 export function sanitizeHeaders(input = {}) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('invalid headers');
+  let entries;
+  if (Array.isArray(input)) {
+    if (input.length > MAX_HEADER_COUNT) throw new Error('too many headers');
+    entries = input.map((entry) => {
+      if (!Array.isArray(entry) || entry.length !== 2) throw new Error('invalid header pair');
+      return entry;
+    });
+  } else if (input && typeof input === 'object') {
+    entries = Object.entries(input);
+  } else {
+    throw new Error('invalid headers');
+  }
+
+  if (entries.length > MAX_HEADER_COUNT) throw new Error('too many headers');
+
   const output = {};
-  for (const [key, value] of Object.entries(input)) {
+  const seen = new Set();
+  for (const [key, value] of entries) {
+    if (typeof key !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key)) {
+      throw new Error('invalid header name');
+    }
     const lower = key.toLowerCase();
-    if (!allowedHeaders.has(lower) || typeof value !== 'string' || value.length > 512 || /[\r\n\0]/.test(value)) throw new Error('header not allowed');
+    if (seen.has(lower)) throw new Error('duplicate header');
+    seen.add(lower);
+    if (!allowedHeaders.has(lower) || typeof value !== 'string' ||
+        value.length > MAX_HEADER_VALUE_LENGTH || /[\r\n\0]/.test(value)) {
+      throw new Error('header not allowed');
+    }
     output[key] = value;
   }
   return output;
