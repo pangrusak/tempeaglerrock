@@ -390,6 +390,7 @@ test('in-page diagnostics script parses and service worker integrity matches ind
   assert.match(source, /x-cronus-error/);
   assert.match(source, /const sessionTransport =/);
   assert.match(source, /X\.prototype\.setRequestHeader = function/);
+  assert.match(source, /state\.url\.includes\("\\/\\/__cronus\\/http"\)/);
   assert.match(source, /\.replaceAll\(httpFrom/);
   assert.equal(index.byteLength, Number(worker.match(/const INDEX_BYTES = (\d+);/)[1]));
   assert.equal(createHash('sha256').update(index).digest('hex'), worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)[1]);
