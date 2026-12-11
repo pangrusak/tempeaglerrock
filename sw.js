@@ -17,7 +17,7 @@ const PACKAGE_CACHE = "cronus-package";
 
 const INDEX_URL = new URL("./index.html", SCOPE).href;
 const INDEX_BYTES = 1892932;
-const INDEX_SHA256 = "f0fae6418b385daf0b64f9537bdbd78a2b45bc8b3f92cfdc0f0f04bace0d1e81";
+const INDEX_SHA256 = "6826033e868afca147f772c667035f0c93cfecf9b80819e6f7bd638ced720b42";
 
 // The cache name follows the launcher build, so an updated hash also retires
 // the previous offline shell on activation instead of mixing two builds.
