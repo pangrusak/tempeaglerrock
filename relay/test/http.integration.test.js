@@ -385,6 +385,9 @@ test('in-page diagnostics script parses and service worker integrity matches ind
   const end = source.indexOf('</script>', start);
   assert.ok(at >= 0 && start >= 0 && end > start, 'diagnostics script exists in the launcher');
   assert.doesNotThrow(() => new vm.Script(source.slice(start, end)), 'diagnostics script has valid JavaScript syntax');
+  assert.match(source, /cronusSessionTransport/);
+  assert.match(source, /cronusSessionEmbedded/);
+  assert.match(source, /x-cronus-error/);
   assert.equal(index.byteLength, Number(worker.match(/const INDEX_BYTES = (\d+);/)[1]));
   assert.equal(createHash('sha256').update(index).digest('hex'), worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)[1]);
 });
