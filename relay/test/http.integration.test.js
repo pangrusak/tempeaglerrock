@@ -387,6 +387,7 @@ test('classifies exhausted upstream TCP resets as 502 gateway failures', async (
     }
   });
   const response = await handleHttpProxy(request, {
+    allowedHosts: ['mps.bagelsmp.com'],
     logger: (event, details) => events.push({event, details}),
     fetchImpl: async () => {
       throw new TypeError('fetch failed', {
