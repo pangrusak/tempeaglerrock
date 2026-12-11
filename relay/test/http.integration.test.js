@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import vm from 'node:vm';
 import {handleHttpProxy, extractNetherNetCandidates} from '../src/http-proxy.js';
 
 test('translates LF-delimited Cronus headers, including the final newline, and returns binary response bytes', async () => {
@@ -370,4 +373,15 @@ test('never retries POST requests after transient network failures', async () =>
  let attempts=0;const request=new Request('http://relay/__cronus/http',{method:'POST',headers:{'x-cronus-method':'POST','x-cronus-url':Buffer.from('https://login.example/token').toString('base64'),'x-cronus-headers':''},body:'payload'});
  const response=await handleHttpProxy(request,{allowedHosts:['login.example'],fetchImpl:async()=>{attempts++;throw new TypeError('fetch failed',{cause:Object.assign(new Error('reset'),{code:'ECONNRESET'})});}});
  assert.equal(response.status,400);assert.equal(attempts,1);
+});
+
+test('in-page diagnostics script parses and service worker integrity matches index.html', () => {
+  const index = readFileSync(new URL('../../index.html', import.meta.url));
+  const worker = readFileSync(new URL('../../sw.js', import.meta.url), 'utf8');
+  const source = index.toString('utf8');
+  const match = source.match(/<script>\\s*(\\/\\/ EaglerRock in-page diagnostics[\\s\\S]*?)<\\/script>/);
+  assert.ok(match, 'diagnostics script exists in the launcher');
+  assert.doesNotThrow(() => new vm.Script(match[1]), 'diagnostics script has valid JavaScript syntax');
+  assert.equal(index.byteLength, Number(worker.match(/const INDEX_BYTES = (\\d+);/)[1]));
+  assert.equal(createHash('sha256').update(index).digest('hex'), worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)[1]);
 });
