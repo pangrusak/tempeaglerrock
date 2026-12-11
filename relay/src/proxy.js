@@ -32,11 +32,20 @@ export function attachProxy(client, {
     const target = await validateDestinationImpl(url, lookup, allowedHosts);
     if (client.readyState !== client.OPEN) return;
     logger('proxy.destination_resolved', {hostname: new URL(target.url).hostname});
-    upstream = new WebSocketImpl(target.url, {
-      headers: sanitizeHeaders(headers, details => logger('proxy.header_rejected', details)),
+    const requestHeaders = sanitizeHeaders(headers, details => logger('proxy.header_rejected', details));
+    const protocolHeader = Object.keys(requestHeaders).find(name => name.toLowerCase() === 'sec-websocket-protocol');
+    const protocols = protocolHeader
+      ? requestHeaders[protocolHeader].split(',').map(value => value.trim()).filter(Boolean)
+      : [];
+    if (protocolHeader) delete requestHeaders[protocolHeader];
+    const options = {
+      headers: requestHeaders,
       lookup: pinnedLookup(target.address, target.family),
       followRedirects: false
-    });
+    };
+    upstream = protocols.length
+      ? new WebSocketImpl(target.url, protocols, options)
+      : new WebSocketImpl(target.url, options);
     configured = true;
     upstream.on('open', () => {
       logger('proxy.upstream_open', {hostname: new URL(target.url).hostname});

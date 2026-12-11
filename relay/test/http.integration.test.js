@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import vm from 'node:vm';
 import {handleHttpProxy, extractNetherNetCandidates} from '../src/http-proxy.js';
 
 test('translates LF-delimited Cronus headers, including the final newline, and returns binary response bytes', async () => {
@@ -359,4 +362,36 @@ test('recovers the runtime session from the encoded Cronus header block and neve
   assert.equal(answerSession, session);
   const start = events.find(item => item.event === 'http.upstream_start');
   assert.equal(start.details.sessionSource, 'encoded-header-block');
+});
+
+test('retries transient GET socket failures and succeeds when upstream recovers', async () => {
+ let attempts=0;const events=[];const request=new Request('http://relay/__cronus/http',{method:'POST',headers:{'x-cronus-method':'GET','x-cronus-url':Buffer.from('https://play.enchanted.gg/v1/join').toString('base64'),'x-cronus-headers':''}});
+ const response=await handleHttpProxy(request,{logger:(event,details)=>events.push({event,details}),fetchImpl:async()=>{attempts++;if(attempts<3){const cause=Object.assign(new Error('reset'),{code:'ECONNRESET'});throw new TypeError('fetch failed',{cause:new AggregateError([cause],'connect failed')});}return new Response('ok');}});
+ assert.equal(response.status,200);assert.equal(attempts,3);assert.equal(events.filter(x=>x.event==='http.upstream_retry').length,2);
+});
+test('never retries POST requests after transient network failures', async () => {
+ let attempts=0;const request=new Request('http://relay/__cronus/http',{method:'POST',headers:{'x-cronus-method':'POST','x-cronus-url':Buffer.from('https://login.example/token').toString('base64'),'x-cronus-headers':''},body:'payload'});
+ const response=await handleHttpProxy(request,{allowedHosts:['login.example'],fetchImpl:async()=>{attempts++;throw new TypeError('fetch failed',{cause:Object.assign(new Error('reset'),{code:'ECONNRESET'})});}});
+ assert.equal(response.status,400);assert.equal(attempts,1);
+});
+
+test('in-page diagnostics script parses and service worker integrity matches index.html', () => {
+  const index = readFileSync(new URL('../../index.html', import.meta.url));
+  const worker = readFileSync(new URL('../../sw.js', import.meta.url), 'utf8');
+  const source = index.toString('utf8');
+  const marker = 'const MAX=400,entries=[];let errors=0,panel,list,count;';
+  const at = source.indexOf(marker);
+  const start = source.lastIndexOf('(() => {', at);
+  const end = source.indexOf('</script>', start);
+  assert.ok(at >= 0 && start >= 0 && end > start, 'diagnostics script exists in the launcher');
+  assert.doesNotThrow(() => new vm.Script(source.slice(start, end)), 'diagnostics script has valid JavaScript syntax');
+  assert.match(source, /cronusSessionTransport/);
+  assert.match(source, /cronusSessionEmbedded/);
+  assert.match(source, /x-cronus-error/);
+  assert.match(source, /const sessionTransport =/);
+  assert.ok(source.includes('X.prototype.setRequestHeader = function'));
+  assert.ok(source.includes('state.url.includes("/__cronus/http")'));
+  assert.ok(source.includes('.replaceAll(httpFrom'));
+  assert.equal(index.byteLength, Number(worker.match(/const INDEX_BYTES = (\d+);/)[1]));
+  assert.equal(createHash('sha256').update(index).digest('hex'), worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)[1]);
 });

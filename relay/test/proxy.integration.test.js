@@ -28,6 +28,7 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
         return attachProxy(client, {
           destination: 'wss://allowed.example/fixed?mode=raw',
           allowedHosts: ['allowed.example'],
+          logger: (event, details) => t.diagnostic(`udp proxy ${event}: ${JSON.stringify(details)}`),
           validateDestinationImpl: async (raw, _lookup, allowedHosts) => {
             assert.deepEqual(allowedHosts, ['allowed.example']);
             assert.equal(raw, 'wss://allowed.example/fixed?mode=raw');
@@ -41,6 +42,7 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
       attachProxy(client, {
         timeouts: request.url === '/timeout' ? {...limits, connectTimeoutMs: 50} : limits,
         allowedHosts: ['allowed.example'],
+        logger: (event, details) => t.diagnostic(`proxy ${event}: ${JSON.stringify(details)}`),
         validateDestinationImpl: async (raw, _lookup, allowedHosts) => {
           const requested = new URL(raw);
           assert.deepEqual(allowedHosts, ['allowed.example']);
@@ -77,6 +79,7 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   });
 
   await once(client, 'open');
+  t.diagnostic('stage: relay client opened');
   const clientMessages = on(client, 'message');
   client.send(JSON.stringify({
     url: 'wss://allowed.example/socket?session=test',
@@ -91,6 +94,7 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
 
   const textFrame = (await clientMessages.next()).value;
   const binaryFrame = (await clientMessages.next()).value;
+  t.diagnostic('stage: received initial upstream text and binary frames');
   assert.equal(upstreamRequest.url, '/socket?session=test');
   assert.equal(upstreamRequest.headers.authorization, 'Bearer test');
   assert.equal(upstreamRequest.headers['accept-language'], 'en-US');
@@ -117,22 +121,28 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
   const clientClosed = once(client, 'close');
   upstreamSocket.close(4001, 'upstream complete');
   const [closeCode, closeReason] = await clientClosed;
+  t.diagnostic('stage: upstream close mirrored to client');
   assert.equal(closeCode, 4001);
   assert.equal(closeReason.toString(), 'upstream complete');
 
   timeoutClient = new WebSocket(`ws://127.0.0.1:${relayServer.address().port}/timeout`);
   await once(timeoutClient, 'open');
+  t.diagnostic('stage: timeout client opened');
   const [timeoutCode, timeoutReason] = await once(timeoutClient, 'close');
+  t.diagnostic('stage: timeout client closed');
   assert.equal(timeoutCode, 1013);
   assert.equal(timeoutReason.toString(), 'setup timeout');
 
   const fixedUpstreamConnection = once(upstreamServer, 'connection');
   fixedClient = new WebSocket(`ws://127.0.0.1:${relayServer.address().port}/udp`);
   await once(fixedClient, 'open');
+  t.diagnostic('stage: fixed client opened');
   const [fixedUpstream] = await fixedUpstreamConnection;
+  t.diagnostic('stage: fixed upstream connected');
   const fixedUpstreamMessages = on(fixedUpstream, 'message');
   fixedClient.send(Buffer.from([4, 5, 6]), {binary: true});
   const [fixedFrame, fixedFrameIsBinary] = (await fixedUpstreamMessages.next()).value;
+  t.diagnostic('stage: fixed upstream received binary frame');
   assert.deepEqual(fixedFrame, Buffer.from([4, 5, 6]));
   assert.equal(fixedFrameIsBinary, true);
 });

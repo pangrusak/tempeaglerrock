@@ -101,6 +101,26 @@ function validateUrl(raw, allowedHosts) {
   return url;
 }
 
+
+const RETRYABLE_NETWORK_CODES = new Set(['ECONNRESET','ECONNREFUSED','ETIMEDOUT','EAI_AGAIN','ENETUNREACH','EHOSTUNREACH','UND_ERR_CONNECT_TIMEOUT']);
+function networkFailureCodes(error, found = new Set(), seen = new Set()) {
+  if (!error || typeof error !== 'object' || seen.has(error)) return [...found];
+  seen.add(error); if (typeof error.code === 'string') found.add(error.code);
+  if (error.cause) networkFailureCodes(error.cause, found, seen);
+  if (Array.isArray(error.errors)) for (const item of error.errors) networkFailureCodes(item, found, seen);
+  return [...found];
+}
+const retryDelay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function fetchWithSafeRetries(fetchImpl, url, init, {method, hostname, logger}) {
+  const maxAttempts = method === 'GET' || method === 'HEAD' ? 3 : 1;
+  for (let attempt=1;;attempt++) { try { return await fetchImpl(url,init); } catch(error) {
+    const codes=networkFailureCodes(error);
+    if(!codes.some(code=>RETRYABLE_NETWORK_CODES.has(code))||attempt>=maxAttempts)throw error;
+    logger('http.upstream_retry',{method,hostname,attempt,nextAttempt:attempt+1,networkCodes:codes.slice(0,8)});
+    await retryDelay(150*attempt);
+  }}
+}
+
 export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = fetch, logger = () => {}, onNetherNetOffer = null, onNetherNetAnswer = null} = {}) {
   const startedAt = Date.now();
   let hostname = null, method = null, signalingDetails = {};
@@ -146,7 +166,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     }
     // Never let fetch follow an unchecked redirect to a different destination.
     // The guest can inspect Location and issue a new request, which is revalidated here.
-    const upstream = await fetchImpl(url.toString(), {method, headers, body, redirect: 'manual'});
+    const upstream = await fetchWithSafeRetries(fetchImpl,url.toString(),{method,headers,body,redirect:'manual'},{method,hostname,logger});
     const responseHeaders = [];
     upstream.headers.forEach((value, name) => responseHeaders.push(`${name}: ${value}`));
     const bytes = new Uint8Array(await upstream.arrayBuffer());
@@ -203,7 +223,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     logger('http.upstream_error', {method, hostname, durationMs: Date.now() - startedAt, ...signalingDetails,
       name: error?.name || 'Error', message: String(error?.message || 'unknown error').slice(0, 160),
       causeName: error?.cause?.name || null, causeCode: error?.cause?.code || null,
-      causeMessage: String(error?.cause?.message || '').slice(0, 160)});
+      causeMessage: String(error?.cause?.message || '').slice(0, 160), networkCodes: networkFailureCodes(error).slice(0, 8)});
     return new Response(String(error.message || error), {status: 400, headers: {'x-cronus-error': String(error.message || error)}});
   }
 }
