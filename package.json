@@ -1,0 +1,7 @@
+{
+  "name": "tempeaglerrock",
+  "private": true,
+  "scripts": {
+    "sync:sw": "node scripts/sync-sw-integrity.mjs"
+  }
+}

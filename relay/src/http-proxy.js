@@ -110,6 +110,11 @@ function networkFailureCodes(error, found = new Set(), seen = new Set()) {
   if (Array.isArray(error.errors)) for (const item of error.errors) networkFailureCodes(item, found, seen);
   return [...found];
 }
+function isBedrockTlsFallback(url, error) {
+  if (url.protocol !== 'https:' || url.port !== '19132') return false;
+  const codes = networkFailureCodes(error);
+  return codes.includes('ECONNRESET') || codes.includes('EPROTO') || codes.includes('ECONNREFUSED');
+}
 const retryDelay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function fetchWithSafeRetries(fetchImpl, url, init, {method, hostname, logger}) {
   const maxAttempts = method === 'GET' || method === 'HEAD' ? 3 : 1;
@@ -166,7 +171,20 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     }
     // Never let fetch follow an unchecked redirect to a different destination.
     // The guest can inspect Location and issue a new request, which is revalidated here.
-    const upstream = await fetchWithSafeRetries(fetchImpl,url.toString(),{method,headers,body,redirect:'manual'},{method,hostname,logger});
+    // Bedrock NetherNet servers on port 19132 serve signaling over plain HTTP. The guest asks for https,
+    // which fails the TLS handshake (ECONNRESET) before any request is sent. Retry once over http only
+    // in that case, so no request body is ever sent twice.
+    const init = {method,headers,body,redirect:'manual'};
+    const ctx = {method,hostname,logger};
+    let upstream;
+    try {
+      upstream = await fetchWithSafeRetries(fetchImpl,url.toString(),init,ctx);
+    } catch (error) {
+      if (!isBedrockTlsFallback(url, error)) throw error;
+      const plain = new URL(url.toString()); plain.protocol = 'http:';
+      logger('http.bedrock_plain_fallback',{method,hostname,from:'https',to:'http'});
+      upstream = await fetchWithSafeRetries(fetchImpl,plain.toString(),init,ctx);
+    }
     const responseHeaders = [];
     upstream.headers.forEach((value, name) => responseHeaders.push(`${name}: ${value}`));
     const bytes = new Uint8Array(await upstream.arrayBuffer());

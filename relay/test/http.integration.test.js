@@ -387,6 +387,7 @@ test('classifies exhausted upstream TCP resets as 502 gateway failures', async (
     }
   });
   const response = await handleHttpProxy(request, {
+    allowedHosts: ['mps.bagelsmp.com'],
     logger: (event, details) => events.push({event, details}),
     fetchImpl: async () => {
       throw new TypeError('fetch failed', {
@@ -423,4 +424,50 @@ test('in-page diagnostics script parses and service worker integrity matches ind
   assert.ok(source.includes('.replaceAll(httpFrom'));
   assert.equal(index.byteLength, Number(worker.match(/const INDEX_BYTES = (\d+);/)[1]));
   assert.equal(createHash('sha256').update(index).digest('hex'), worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)[1]);
+});
+
+test('falls back to plain HTTP for a Bedrock port 19132 request whose TLS handshake is reset', async () => {
+  const seen = [];
+  const request = new Request('http://relay/__cronus/http', {
+    method: 'POST',
+    headers: {
+      'x-cronus-method': 'GET',
+      'x-cronus-url': Buffer.from('https://mps.example.net:19132/v1/join').toString('base64'),
+      'x-cronus-headers': ''
+    }
+  });
+  const response = await handleHttpProxy(request, {
+    allowedHosts: ['mps.example.net'],
+    fetchImpl: async (url) => {
+      seen.push(url);
+      if (url.startsWith('https:')) throw new TypeError('fetch failed', {cause: Object.assign(new Error('reset'), {code: 'ECONNRESET'})});
+      return new Response('{"transportLayer":2}', {status: 200, headers: {'content-type': 'application/json'}});
+    }
+  });
+  // GET retries the https attempt three times before the single plain-HTTP fallback.
+  assert.deepEqual(seen, ['https://mps.example.net:19132/v1/join','https://mps.example.net:19132/v1/join','https://mps.example.net:19132/v1/join','http://mps.example.net:19132/v1/join']);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-cronus-status'), '200');
+});
+
+test('does not fall back to plain HTTP for non-19132 ports or non-TLS failures', async () => {
+  const seen = [];
+  const request = new Request('http://relay/__cronus/http', {
+    method: 'POST',
+    headers: {
+      'x-cronus-method': 'GET',
+      'x-cronus-url': Buffer.from('https://login.example/token').toString('base64'),
+      'x-cronus-headers': ''
+    }
+  });
+  const response = await handleHttpProxy(request, {
+    allowedHosts: ['login.example'],
+    fetchImpl: async (url) => {
+      seen.push(url);
+      throw new TypeError('fetch failed', {cause: Object.assign(new Error('reset'), {code: 'ECONNRESET'})});
+    }
+  });
+  assert.equal(seen.length, 3);
+  assert.ok(seen.every(url => url.startsWith('https://login.example/')));
+  assert.equal(response.status, 502);
 });
