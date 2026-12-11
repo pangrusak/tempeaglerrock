@@ -16,8 +16,8 @@ const CACHE_PREFIX = "eaglerock-app-";
 const PACKAGE_CACHE = "cronus-package";
 
 const INDEX_URL = new URL("./index.html", SCOPE).href;
-const INDEX_BYTES = 1891292;
-const INDEX_SHA256 = "45388abdb37b4c64a149c0231eb22eaa83b80b943a7893d19fb979063f01ec12";
+const INDEX_BYTES = 1891289;
+const INDEX_SHA256 = "b3764e7545b4bb8db7f4ffa859be7bf005b1a5c680c34e37b510b52bfbb5d775";
 
 // The cache name follows the launcher build, so an updated hash also retires
 // the previous offline shell on activation instead of mixing two builds.
