@@ -28,6 +28,7 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
         return attachProxy(client, {
           destination: 'wss://allowed.example/fixed?mode=raw',
           allowedHosts: ['allowed.example'],
+          logger: (event, details) => t.diagnostic(`udp proxy ${event}: ${JSON.stringify(details)}`),
           validateDestinationImpl: async (raw, _lookup, allowedHosts) => {
             assert.deepEqual(allowedHosts, ['allowed.example']);
             assert.equal(raw, 'wss://allowed.example/fixed?mode=raw');
@@ -41,6 +42,7 @@ test('forwards text and binary frames in both directions and mirrors upstream cl
       attachProxy(client, {
         timeouts: request.url === '/timeout' ? {...limits, connectTimeoutMs: 50} : limits,
         allowedHosts: ['allowed.example'],
+        logger: (event, details) => t.diagnostic(`proxy ${event}: ${JSON.stringify(details)}`),
         validateDestinationImpl: async (raw, _lookup, allowedHosts) => {
           const requested = new URL(raw);
           assert.deepEqual(allowedHosts, ['allowed.example']);
