@@ -1553,8 +1553,8 @@ window.cronusProgram = (async () => {
     '        try {',
     '          const decoded = atob(String(value));',
     '          if (!/^x-cronus-session:/im.test(decoded)) {',
-    '            value = btoa(decoded + (decoded && !decoded.endsWith("\\\\n") ? "\\\\n" : "") +',
-    '              "x-cronus-session: " + session + "\\\\n");',
+    '            value = btoa(decoded + (decoded && !decoded.endsWith("\\n") ? "\\n" : "") +',
+    '              "x-cronus-session: " + session + "\\n");',
     '          }',
     '        } catch {}',
     '      }',
@@ -1569,7 +1569,7 @@ window.cronusProgram = (async () => {
     '    return originalSend.apply(this, arguments);',
     '  };',
     '})();'
-  ].join("\\n");
+  ].join("\n");
   const patchedGlue = sessionTransport + glue
     // Embed the same per-runtime ID into the generated bridge. Some Cronus
     // networking calls run in worker realms where page globals are not shared.
