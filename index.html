@@ -12,7 +12,7 @@
  const arg=v=>v instanceof Error?{name:v.name,message:redact(v.message),stack:redact(v.stack)}:typeof v==='string'?redact(v):v&&typeof v==='object'?{type:v.constructor?.name||'Object',keys:Object.keys(v).slice(0,30)}:v;
  const add=(type,detail={},level='info')=>{entries.push({time:new Date().toISOString(),type,level,...detail});if(entries.length>MAX)entries.shift();if(level==='error')errors++;if(count)count.textContent=errors?String(errors):'';if(panel&&!panel.hidden)render();};
  const render=()=>{if(list)list.textContent=entries.slice().reverse().map(e=>'['+e.time.slice(11,23)+'] '+e.level.toUpperCase()+' '+e.type+' '+JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k])=>!['time','type','level'].includes(k))))).join('\\n')||'No diagnostics captured yet.';};
- const originalFetch=window.fetch;if(originalFetch)window.fetch=async function(input,init={}){const url=typeof input==='string'||input instanceof URL?String(input):input?.url||'',method=String(init.method||input?.method||'GET').toUpperCase(),start=performance.now();try{const r=await originalFetch.apply(this,arguments);const detail={method,url:safeUrl(url),status:r.status,ok:r.ok,upstreamStatus:r.headers.get('x-cronus-status'),cronusError:redact(r.headers.get('x-cronus-error')||''),durationMs:Math.round(performance.now()-start)};if(!r.ok){try{detail.responseBody=redactBody(await r.clone().text());}catch(e){detail.responseBodyReadError=redact(e?.message||e);}add('http',detail,'error');}else add('http',detail,'info');return r;}catch(e){add('http',{method,url:safeUrl(url),durationMs:Math.round(performance.now()-start),error:redact(e?.message||e)},'error');throw e;}};
+ const originalFetch=window.fetch;if(originalFetch)window.fetch=async function(input,init={}){const url=typeof input==='string'||input instanceof URL?String(input):input?.url||'',method=String(init.method||input?.method||'GET').toUpperCase(),start=performance.now();try{if(String(url).includes('/__cronus/http')&&window.__cronusNetSession){const h=new Headers(init.headers||(input&&input.headers)||undefined);if(!h.has('x-cronus-session'))h.set('x-cronus-session',window.__cronusNetSession);init=Object.assign({},init,{headers:h});}const r=await originalFetch.call(this,input,init);const detail={method,url:safeUrl(url),status:r.status,ok:r.ok,upstreamStatus:r.headers.get('x-cronus-status'),cronusError:redact(r.headers.get('x-cronus-error')||''),durationMs:Math.round(performance.now()-start)};if(!r.ok){try{detail.responseBody=redactBody(await r.clone().text());}catch(e){detail.responseBodyReadError=redact(e?.message||e);}add('http',detail,'error');}else add('http',detail,'info');return r;}catch(e){add('http',{method,url:safeUrl(url),durationMs:Math.round(performance.now()-start),error:redact(e?.message||e)},'error');throw e;}};
  const xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send,xh=XMLHttpRequest.prototype.setRequestHeader;XMLHttpRequest.prototype.open=function(method,url){this.__er={method:String(method||'GET').toUpperCase(),url:String(url||''),start:0,transportSession:false,embeddedSession:false};return xo.apply(this,arguments);};XMLHttpRequest.prototype.setRequestHeader=function(name,value){const m=this.__er||(this.__er={transportSession:false,embeddedSession:false});const key=String(name).toLowerCase();if(key==='x-cronus-session')m.transportSession=true;if(key==='x-cronus-headers'){try{m.embeddedSession=/^x-cronus-session:/im.test(atob(String(value)));}catch{}}return xh.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){const m=this.__er||{method:'GET',url:'',start:0};m.start=performance.now();this.addEventListener('loadend',()=>{const proxy=/\/__cronus\/http(?:\?|$)/.test(m.url),detail={method:m.method,url:safeUrl(m.url),status:this.status,upstreamStatus:this.getResponseHeader('x-cronus-status'),cronusError:redact(this.getResponseHeader('x-cronus-error')||''),...(proxy?{cronusSessionTransport:!!m.transportSession,cronusSessionEmbedded:!!m.embeddedSession}:{}),durationMs:Math.round(performance.now()-m.start),...(this.status===0?{error:'network error, blocked, or aborted'}:{})};if(this.status>=400){try{detail.responseBody=redactBody(this.responseType===''||this.responseType==='text'?this.responseText:JSON.stringify(this.response));}catch(e){detail.responseBodyReadError=redact(e?.message||e);}}add('xhr',detail,this.status===0||this.status>=400?'error':'info');},{once:true});return xs.apply(this,arguments);};
  for(const method of ['error','warn']){const original=console[method].bind(console);console[method]=(...args)=>{add('console.'+method,{messages:args.map(arg)},method==='error'?'error':'warn');return original(...args);};}
  addEventListener('error',e=>{const t=e.target;if(t&&t!==window)add('resource.error',{tag:t.tagName,url:safeUrl(t.src||t.href||'')},'error');else add('javascript.error',{message:redact(e.message),file:safeUrl(e.filename||''),line:e.lineno,column:e.colno,error:arg(e.error)},'error');},true);
@@ -1452,7 +1452,7 @@ window.cronusProgram = (async () => {
   if (music) music = { url: music.url };
   const proxy = q.get("proxy");
   const base = new URL(proxy ? proxy.replace(/\/?$/, "/") : ".", location.href).href;
-  const netSession = crypto.randomUUID();
+  const netSession = crypto.randomUUID(); window.__cronusNetSession = netSession;
   const sessionLiteral = JSON.stringify(netSession);
   const shared = { base, netSession, offline: proxy === "", groups: names.map((name) => groups[name]), musicUrl: music && music.url,
     extraUrl: extraWarm && extraWarm[0] };
@@ -1570,6 +1570,16 @@ window.cronusProgram = (async () => {
     '      originalSet.call(this, "x-cronus-session", session);',
     '    }',
     '    return originalSend.apply(this, arguments);',
+    '  };',
+    '  const nativeFetch = self.fetch;',
+    '  self.fetch = function (input, init) {',
+    '    const url = typeof input === "string" || input instanceof URL ? String(input) : (input && input.url) || "";',
+    '    if (url.includes("/__cronus/http")) {',
+    '      const headers = new Headers((init && init.headers) || (input && input.headers) || undefined);',
+    '      if (!headers.has("x-cronus-session")) headers.set("x-cronus-session", session);',
+    '      init = Object.assign({}, init || {}, { headers: headers });',
+    '    }',
+    '    return nativeFetch.call(this, input, init);',
     '  };',
     '})();'
   ].join("\n");
