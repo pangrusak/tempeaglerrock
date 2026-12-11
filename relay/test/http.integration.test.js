@@ -372,7 +372,36 @@ test('retries transient GET socket failures and succeeds when upstream recovers'
 test('never retries POST requests after transient network failures', async () => {
  let attempts=0;const request=new Request('http://relay/__cronus/http',{method:'POST',headers:{'x-cronus-method':'POST','x-cronus-url':Buffer.from('https://login.example/token').toString('base64'),'x-cronus-headers':''},body:'payload'});
  const response=await handleHttpProxy(request,{allowedHosts:['login.example'],fetchImpl:async()=>{attempts++;throw new TypeError('fetch failed',{cause:Object.assign(new Error('reset'),{code:'ECONNRESET'})});}});
- assert.equal(response.status,400);assert.equal(attempts,1);
+ assert.equal(response.status,502);assert.equal(response.headers.get('x-cronus-status'),'502');assert.equal(response.headers.get('x-cronus-error'),'upstream connection failed');assert.equal(await response.text(),'upstream connection failed');assert.equal(attempts,1);
+});
+
+
+test('classifies exhausted upstream TCP resets as 502 gateway failures', async () => {
+  const events = [];
+  const request = new Request('http://relay/__cronus/http', {
+    method: 'POST',
+    headers: {
+      'x-cronus-method': 'GET',
+      'x-cronus-url': Buffer.from('https://mps.bagelsmp.com/v1/join').toString('base64'),
+      'x-cronus-headers': ''
+    }
+  });
+  const response = await handleHttpProxy(request, {
+    logger: (event, details) => events.push({event, details}),
+    fetchImpl: async () => {
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error('read ECONNRESET'), {code: 'ECONNRESET'})
+      });
+    }
+  });
+  assert.equal(response.status, 502);
+  assert.equal(response.headers.get('x-cronus-status'), '502');
+  assert.equal(response.headers.get('x-cronus-error'), 'upstream connection failed');
+  assert.equal(await response.text(), 'upstream connection failed');
+  const failure = events.find(item => item.event === 'http.upstream_error');
+  assert.equal(failure.details.hostname, 'mps.bagelsmp.com');
+  assert.equal(failure.details.status, 502);
+  assert.deepEqual(failure.details.networkCodes, ['ECONNRESET']);
 });
 
 test('in-page diagnostics script parses and service worker integrity matches index.html', () => {
