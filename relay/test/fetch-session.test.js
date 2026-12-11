@@ -44,3 +44,19 @@ test('debug panel records upstream failures as errors and opens with F8 while po
   assert.match(index, /e\.key==='F8'/);
   assert.match(index, /document\.exitPointerLock\?\.\(\)/);
 });
+
+test('describeDatagram classifies STUN, DTLS and game packets without logging payloads', async () => {
+  const {describeDatagram} = await import('../src/udp.js');
+  const stun = Buffer.alloc(106);
+  stun.writeUInt16BE(0x0001, 0);
+  stun.writeUInt32BE(0x2112a442, 4);
+  stun.fill(0xab, 8, 20);
+  const s = describeDatagram(stun);
+  assert.equal(s.kind, 'stun');
+  assert.equal(s.stunType, '0x0001');
+  assert.equal(s.stunTxid, 'ab'.repeat(12));
+  assert.equal(s.bytes, 106);
+  assert.equal(describeDatagram(Buffer.from([0x16, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])).kind, 'dtls');
+  assert.equal(describeDatagram(Buffer.from([0x01, 0, 0, 0])).kind, 'raknet-or-game');
+  assert.ok(!('payload' in describeDatagram(stun)));
+});

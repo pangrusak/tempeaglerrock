@@ -1806,8 +1806,19 @@ var Module = (() => {
   const shown = [], session = Date.now().toString(36);
   let pending = [], timer = 0, reporting = true, reported = Promise.resolve();
   const report = (text) => {
-    reported = reported.then(() => reporting && fetch("__cronus/out", { method: "POST", body: text + "\n",
-      headers: { "x-cronus-session": session } }).then((r) => { reporting = r.ok; }, () => { reporting = false; }));
+    // The relay rejects bodies over 32 KB (413), so send large batches in pieces, and cap any single line.
+    const chunks = [];
+    let cur = "";
+    for (const line of text.split("\n")) {
+      const l = line.length > 20000 ? line.slice(0, 20000) + " ...[truncated]" : line;
+      if (cur && cur.length + l.length + 1 > 24000) { chunks.push(cur); cur = ""; }
+      cur += (cur ? "\n" : "") + l;
+    }
+    if (cur) chunks.push(cur);
+    for (const chunk of chunks) {
+      reported = reported.then(() => reporting && fetch("__cronus/out", { method: "POST", body: chunk + "\n",
+        headers: { "x-cronus-session": session } }).then((r) => { reporting = r.ok; }, () => { reporting = false; }));
+    }
   };
   const flush = () => {
     timer = 0;

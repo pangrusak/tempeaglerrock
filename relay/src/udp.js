@@ -39,6 +39,29 @@ function isPublicIPv4(address) {
   return true;
 }
 
+// Classify a datagram from its first bytes so the logs show what protocol the server
+// is (or is not) answering. Only lengths, first bytes and STUN header fields are logged;
+// payloads are never logged.
+export function describeDatagram(bytes) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  const info = {bytes: buf.length, first: buf.length ? buf[0].toString(16).padStart(2, '0') : null};
+  if (buf.length >= 20 && (buf[0] & 0xc0) === 0 && buf.readUInt32BE(4) === 0x2112a442) {
+    info.kind = 'stun';
+    info.stunType = '0x' + buf.readUInt16BE(0).toString(16).padStart(4, '0');
+    info.stunTxid = buf.subarray(8, 20).toString('hex');
+  } else if (buf.length >= 13 && buf[0] >= 20 && buf[0] <= 63 && buf[1] === 0xfe && (buf[2] === 0xfd || buf[2] === 0xff)) {
+    info.kind = 'dtls';
+    info.dtlsType = buf[0];
+  } else if (buf.length && (buf[0] === 0x01 || buf[0] === 0x02 || buf[0] === 0x1c || buf[0] === 0x05 || buf[0] === 0x06 || buf[0] === 0x07 || buf[0] === 0x80 || buf[0] === 0x84)) {
+    info.kind = 'raknet-or-game';
+  } else {
+    info.kind = 'other';
+  }
+  return info;
+}
+
+const PACKET_LOG_LIMIT = 12;
+
 export async function resolveUdpTarget({host, port, address}, lookup = dns.lookup, {allowedHosts = ['*'], allowedPorts = ['19132']} = {}) {
   if (!validHostname(host)) throw new Error('invalid UDP destination hostname');
   const hostname = normalizeHost(host);
@@ -146,6 +169,7 @@ export function attachUdpProxy(client, {
       }
       outboundPackets++;
       outboundBytes += bytes.length;
+      if (outboundPackets <= PACKET_LOG_LIMIT) log('udp.packet_out', {index: outboundPackets, ...describeDatagram(bytes)});
       if (outboundPackets === 1 || outboundPackets % 64 === 0) log('udp.outbound', {packets: outboundPackets, bytes: outboundBytes});
     });
     touch();
@@ -168,6 +192,7 @@ export function attachUdpProxy(client, {
       if (closed || client.readyState !== client.OPEN) return;
       inboundPackets++;
       inboundBytes += message.length;
+      if (inboundPackets <= PACKET_LOG_LIMIT) log('udp.packet_in', {index: inboundPackets, ...describeDatagram(message)});
       if (inboundPackets === 1 || inboundPackets % 64 === 0) log('udp.inbound', {packets: inboundPackets, bytes: inboundBytes});
       touch();
       client.send(message, {binary: true});
