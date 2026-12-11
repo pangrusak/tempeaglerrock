@@ -45,16 +45,29 @@ test('rejects malformed, duplicate, excessive, and unapproved header pairs', () 
   assert.throws(() => sanitizeHeaders(Array.from({length: 33}, (_, i) => [`x-${i}`, 'x'])), /too many headers/);
 });
 
+
+test('accepts Xbox RTA authorization and signature values up to the dedicated 4096-character cap', () => {
+  const longAuthorization = 'A'.repeat(2538);
+  const longSignature = 'S'.repeat(2538);
+  const headers = sanitizeHeaders([
+    ['Authorization', longAuthorization],
+    ['Signature', longSignature]
+  ]);
+  assert.equal(headers.Authorization.length, 2538);
+  assert.equal(headers.Signature.length, 2538);
+  assert.throws(() => sanitizeHeaders([['Authorization', 'A'.repeat(4097)]]), /header not allowed/);
+});
+
 test('reports rejected header metadata without exposing header values', () => {
   const rejected = [];
   assert.throws(() => sanitizeHeaders([
-    ['Authorization', 'x'.repeat(513)]
+    ['Authorization', 'x'.repeat(4097)]
   ], details => rejected.push(details)), /header not allowed/);
   assert.deepEqual(rejected, [{
     headerName: 'Authorization',
     reason: 'value_too_long',
     valueType: 'string',
-    valueLength: 513
+    valueLength: 4097
   }]);
   assert.equal(JSON.stringify(rejected).includes('x'.repeat(20)), false);
 });

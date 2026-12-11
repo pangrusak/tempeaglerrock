@@ -220,11 +220,22 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
   } catch (error) {
     // Fetch errors often wrap the useful socket/TLS/DNS failure in error.cause.
     // Log only diagnostic fields: never request headers, bodies, or credentials.
-    logger('http.upstream_error', {method, hostname, durationMs: Date.now() - startedAt, ...signalingDetails,
+    const codes = networkFailureCodes(error);
+    const upstreamNetworkFailure = codes.some(code => RETRYABLE_NETWORK_CODES.has(code)) ||
+      (error?.name === 'TypeError' && /^fetch failed$/i.test(String(error?.message || '')));
+    const status = upstreamNetworkFailure ? 502 : 400;
+    const message = upstreamNetworkFailure ? 'upstream connection failed' : String(error.message || error);
+    logger('http.upstream_error', {method, hostname, status, durationMs: Date.now() - startedAt, ...signalingDetails,
       name: error?.name || 'Error', message: String(error?.message || 'unknown error').slice(0, 160),
       causeName: error?.cause?.name || null, causeCode: error?.cause?.code || null,
-      causeMessage: String(error?.cause?.message || '').slice(0, 160), networkCodes: networkFailureCodes(error).slice(0, 8)});
-    return new Response(String(error.message || error), {status: 400, headers: {'x-cronus-error': String(error.message || error)}});
+      causeMessage: String(error?.cause?.message || '').slice(0, 160), networkCodes: codes.slice(0, 8)});
+    return new Response(message, {
+      status,
+      headers: {
+        'x-cronus-error': message,
+        ...(upstreamNetworkFailure ? {'x-cronus-status': '502'} : {})
+      }
+    });
   }
 }
 
