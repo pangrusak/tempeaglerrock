@@ -379,9 +379,11 @@ test('in-page diagnostics script parses and service worker integrity matches ind
   const index = readFileSync(new URL('../../index.html', import.meta.url));
   const worker = readFileSync(new URL('../../sw.js', import.meta.url), 'utf8');
   const source = index.toString('utf8');
-  const start = source.indexOf('// EaglerRock in-page diagnostics');
+  const marker = 'const MAX=400,entries=[];let errors=0,panel,list,count;';
+  const at = source.indexOf(marker);
+  const start = source.lastIndexOf('(() => {', at);
   const end = source.indexOf('</script>', start);
-  assert.ok(start >= 0 && end > start, 'diagnostics script exists in the launcher');
+  assert.ok(at >= 0 && start >= 0 && end > start, 'diagnostics script exists in the launcher');
   assert.doesNotThrow(() => new vm.Script(source.slice(start, end)), 'diagnostics script has valid JavaScript syntax');
   assert.equal(index.byteLength, Number(worker.match(/const INDEX_BYTES = (\\d+);/)[1]));
   assert.equal(createHash('sha256').update(index).digest('hex'), worker.match(/const INDEX_SHA256 = "([a-f0-9]+)";/)[1]);
