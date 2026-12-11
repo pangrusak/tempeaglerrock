@@ -8,6 +8,8 @@ import {handleNodeHttpProxy} from './http-proxy.js';
 import {resolveDns} from './dns.js';
 import {attachUdpProxy, resolveUdpTarget} from './udp.js';
 
+const BEDROCK_RAKNET_PORT = 19132;
+
 function csv(value) {
   return String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
 }
@@ -116,10 +118,12 @@ export function createRelayServer({
       if (!secure && !dnsAuthorized && !explicitlyAllowedHost) continue;
       const authorization = secure ? 'https-signaling' : dnsAuthorized ? 'signaling-dns' : 'explicit-host-allowlist';
       try {
+        // The SDP candidate port is a WebRTC ICE port and does not answer RakNet. Bedrock game traffic
+        // (RakNet) goes to 19132 on the candidate's address, which is what the server answers.
         const resolved = await resolveUdpTarget(
-          {host: hostname, address: candidate.address, port: candidate.port},
+          {host: hostname, address: candidate.address, port: BEDROCK_RAKNET_PORT},
           undefined,
-          {allowedHosts: udpAllowedHosts, allowedPorts: [String(candidate.port)]}
+          {allowedHosts: udpAllowedHosts, allowedPorts: [String(BEDROCK_RAKNET_PORT)]}
         );
         const target = {
           ...resolved,
@@ -135,13 +139,14 @@ export function createRelayServer({
         logger('udp.nethernet_candidate_pinned', {
           hostname,
           candidateType: candidate.type,
-          port: candidate.port,
+          candidatePort: candidate.port,
+          port: BEDROCK_RAKNET_PORT,
           authorization
         });
         return {
           accepted: true,
           candidateType: candidate.type,
-          port: candidate.port,
+          port: BEDROCK_RAKNET_PORT,
           authorization
         };
       } catch (error) {

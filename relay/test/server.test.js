@@ -252,17 +252,17 @@ test('NetherNet SDP candidate replaces the default DNS port for the matching run
       session,
       hostname: 'mc.example.net',
       candidates: [
-        {address: '8.8.8.8', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
+        {address: '8.8.8.8', port: 19132, priority: 1694498815, type: 'srflx', transport: 'udp'}
       ]
     });
-    assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 52341, authorization: 'signaling-dns'});
+    assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 19132, authorization: 'signaling-dns'});
     await closed;
   });
 
   assert.deepEqual(destination, {
     host: 'mc.example.net',
     address: '8.8.8.8',
-    port: 52341,
+    port: 19132,
     source: 'nethernet',
     candidateType: 'srflx'
   });
@@ -282,7 +282,7 @@ test('NetherNet candidate routing rejects public IPs unrelated to the signaling 
         session,
         hostname: 'mc.example.net',
         candidates: [
-          {address: '1.1.1.1', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
+          {address: '1.1.1.1', port: 19132, priority: 1694498815, type: 'srflx', transport: 'udp'}
         ]
       });
       response.writeHead(200);
@@ -321,10 +321,10 @@ test('numeric candidate DNS lookups do not overwrite the pinned NetherNet UDP po
         session,
         hostname: 'mc.example.net',
         candidates: [
-          {address: '8.8.8.8', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
+          {address: '8.8.8.8', port: 19132, priority: 1694498815, type: 'srflx', transport: 'udp'}
         ]
       });
-      assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 52341});
+      assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 19132});
       response.writeHead(200);
       response.end('ok');
     },
@@ -349,7 +349,7 @@ test('numeric candidate DNS lookups do not overwrite the pinned NetherNet UDP po
   assert.deepEqual(destination, {
     host: 'mc.example.net',
     address: '8.8.8.8',
-    port: 52341,
+    port: 19132,
     source: 'nethernet',
     candidateType: 'srflx'
   });
@@ -369,7 +369,7 @@ test('explicit UDP host allowlisting permits a public ICE candidate on a separat
         session,
         hostname: 'mc.example.net',
         candidates: [
-          {address: '1.1.1.1', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
+          {address: '1.1.1.1', port: 19132, priority: 1694498815, type: 'srflx', transport: 'udp'}
         ]
       });
       response.writeHead(200);
@@ -391,12 +391,12 @@ test('explicit UDP host allowlisting permits a public ICE candidate on a separat
     await new Promise(resolve => ws.once('close', resolve));
   });
   assert.deepEqual(route, {
-    accepted: true, candidateType: 'srflx', port: 52341, authorization: 'explicit-host-allowlist'
+    accepted: true, candidateType: 'srflx', port: 19132, authorization: 'explicit-host-allowlist'
   });
   assert.deepEqual(destination, {
     host: 'mc.example.net',
     address: '1.1.1.1',
-    port: 52341,
+    port: 19132,
     source: 'nethernet',
     candidateType: 'srflx'
   });
@@ -441,7 +441,7 @@ test('TLS-authenticated signaling may advertise a different public ICE candidate
         hostname: 'join.example.net',
         secure: true,
         candidates: [
-          {address: '1.1.1.1', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
+          {address: '1.1.1.1', port: 19132, priority: 1694498815, type: 'srflx', transport: 'udp'}
         ]
       });
       response.writeHead(200);
@@ -466,12 +466,12 @@ test('TLS-authenticated signaling may advertise a different public ICE candidate
     await new Promise(resolve => ws.once('close', resolve));
   });
   assert.deepEqual(route, {
-    accepted: true, candidateType: 'srflx', port: 52341, authorization: 'https-signaling'
+    accepted: true, candidateType: 'srflx', port: 19132, authorization: 'https-signaling'
   });
   assert.deepEqual(destination, {
     host: 'join.example.net',
     address: '1.1.1.1',
-    port: 52341,
+    port: 19132,
     source: 'nethernet',
     candidateType: 'srflx'
   });
