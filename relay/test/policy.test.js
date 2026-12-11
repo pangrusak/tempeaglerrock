@@ -48,13 +48,13 @@ test('rejects malformed, duplicate, excessive, and unapproved header pairs', () 
 test('reports rejected header metadata without exposing header values', () => {
   const rejected = [];
   assert.throws(() => sanitizeHeaders([
-    ['Authorization', 'x'.repeat(513)]
+    ['Authorization', 'x'.repeat(4097)]
   ], details => rejected.push(details)), /header not allowed/);
   assert.deepEqual(rejected, [{
     headerName: 'Authorization',
     reason: 'value_too_long',
     valueType: 'string',
-    valueLength: 513
+    valueLength: 4097
   }]);
   assert.equal(JSON.stringify(rejected).includes('x'.repeat(20)), false);
 });
