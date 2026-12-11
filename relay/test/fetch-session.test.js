@@ -37,3 +37,10 @@ test('page fetch wrapper reads the session from window.__cronusNetSession', () =
   assert.match(index, /window\.__cronusNetSession = netSession;/);
   assert.match(index, /includes\('\/__cronus\/http'\)&&window\.__cronusNetSession/);
 });
+
+test('debug panel records upstream failures as errors and opens with F8 while pointer-locked', () => {
+  assert.match(index, /const upstreamBad=\(Number\(detail\.upstreamStatus\)>=400\)\|\|!!detail\.cronusError;/);
+  assert.match(index, /if\(!r\.ok\|\|upstreamBad\)/);
+  assert.match(index, /e\.key==='F8'/);
+  assert.match(index, /document\.exitPointerLock\?\.\(\)/);
+});
