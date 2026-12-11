@@ -360,3 +360,14 @@ test('recovers the runtime session from the encoded Cronus header block and neve
   const start = events.find(item => item.event === 'http.upstream_start');
   assert.equal(start.details.sessionSource, 'encoded-header-block');
 });
+
+test('retries transient GET socket failures and succeeds when upstream recovers', async () => {
+ let attempts=0;const events=[];const request=new Request('http://relay/__cronus/http',{method:'POST',headers:{'x-cronus-method':'GET','x-cronus-url':Buffer.from('https://play.enchanted.gg/v1/join').toString('base64'),'x-cronus-headers':''}});
+ const response=await handleHttpProxy(request,{logger:(event,details)=>events.push({event,details}),fetchImpl:async()=>{attempts++;if(attempts<3){const cause=Object.assign(new Error('reset'),{code:'ECONNRESET'});throw new TypeError('fetch failed',{cause:new AggregateError([cause],'connect failed')});}return new Response('ok');}});
+ assert.equal(response.status,200);assert.equal(attempts,3);assert.equal(events.filter(x=>x.event==='http.upstream_retry').length,2);
+});
+test('never retries POST requests after transient network failures', async () => {
+ let attempts=0;const request=new Request('http://relay/__cronus/http',{method:'POST',headers:{'x-cronus-method':'POST','x-cronus-url':Buffer.from('https://login.example/token').toString('base64'),'x-cronus-headers':''},body:'payload'});
+ const response=await handleHttpProxy(request,{allowedHosts:['login.example'],fetchImpl:async()=>{attempts++;throw new TypeError('fetch failed',{cause:Object.assign(new Error('reset'),{code:'ECONNRESET'})});}});
+ assert.equal(response.status,400);assert.equal(attempts,1);
+});
