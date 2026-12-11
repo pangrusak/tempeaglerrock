@@ -1533,12 +1533,47 @@ window.cronusProgram = (async () => {
   const dnsFrom = 'x.open("GET", scriptDirectory + "__cronus/dns?v6=" + v6 + "&name=" + encodeURIComponent(UTF8ToString(name)), false);';
   const httpFrom = 'x.setRequestHeader("x-cronus-headers", b64(UTF8ToString(headers)));';
   if (!glue.includes(udpFrom) || !glue.includes(dnsFrom) || !glue.includes(httpFrom)) throw new Error(`${program}.js network bridge no longer matches the expected UDP/DNS/HTTP ABI`);
-  const patchedGlue = glue
+  const sessionTransport = \`(() => {
+    const session = \${sessionLiteral};
+    const X = XMLHttpRequest;
+    const originalOpen = X.prototype.open;
+    const originalSet = X.prototype.setRequestHeader;
+    const originalSend = X.prototype.send;
+    X.prototype.open = function(method, url) {
+      this.__cronusSessionBridge = {url: String(url || ''), transport: false};
+      return originalOpen.apply(this, arguments);
+    };
+    X.prototype.setRequestHeader = function(name, value) {
+      const state = this.__cronusSessionBridge;
+      const key = String(name).toLowerCase();
+      if (state && state.url.includes('/__cronus/http')) {
+        if (key === 'x-cronus-session') state.transport = true;
+        if (key === 'x-cronus-headers') {
+          try {
+            const decoded = atob(String(value));
+            if (!/^x-cronus-session:/im.test(decoded)) {
+              value = btoa(decoded + (decoded && !decoded.endsWith("\\\\n") ? "\\\\n" : "") +
+                "x-cronus-session: " + session + "\\\\n");
+            }
+          } catch {}
+        }
+      }
+      return originalSet.call(this, name, value);
+    };
+    X.prototype.send = function() {
+      const state = this.__cronusSessionBridge;
+      if (state && state.url.includes('/__cronus/http') && !state.transport) {
+        originalSet.call(this, 'x-cronus-session', session);
+      }
+      return originalSend.apply(this, arguments);
+    };
+  })();\\\\n\`;
+  const patchedGlue = sessionTransport + glue
     // Embed the same per-runtime ID into the generated bridge. Some Cronus
     // networking calls run in worker realms where page globals are not shared.
     .replace(udpFrom, `var relay = new URL(scriptDirectory + "__cronus/udp?session=" + encodeURIComponent(${sessionLiteral}), location.href);`)
     .replace(dnsFrom, `x.open("GET", scriptDirectory + "__cronus/dns?v6=" + v6 + "&name=" + encodeURIComponent(UTF8ToString(name)) + "&session=" + encodeURIComponent(${sessionLiteral}), false);`)
-    .replace(httpFrom, `x.setRequestHeader("x-cronus-headers", b64(UTF8ToString(headers) + "\\nx-cronus-session: " + ${sessionLiteral}));\n    x.setRequestHeader("x-cronus-session", ${sessionLiteral});`);
+    .replaceAll(httpFrom, `x.setRequestHeader("x-cronus-headers", b64(UTF8ToString(headers) + "\\nx-cronus-session: " + ${sessionLiteral}));\n    x.setRequestHeader("x-cronus-session", ${sessionLiteral});`);
   markBoot('index_ready');
   bootMetrics.counts.packedEntries = packed;
   bootMetrics.marks.index_build_ms = Math.round(performance.now() - t0);
