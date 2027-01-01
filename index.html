@@ -1450,7 +1450,7 @@ window.cronusProgram = (async () => {
   ui("detail", `${packed.toLocaleString("en-US")} files`);
   index = null;
   if (music) music = { url: music.url };
-  const proxy = q.get("proxy");
+  const proxy = q.get("proxy") ?? "https://64.177.228.227";
   const base = new URL(proxy ? proxy.replace(/\/?$/, "/") : ".", location.href).href;
   const netSession = crypto.randomUUID(); window.__cronusNetSession = netSession;
   const sessionLiteral = JSON.stringify(netSession);
