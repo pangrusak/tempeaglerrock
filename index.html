@@ -1591,6 +1591,10 @@ window.cronusProgram = (async () => {
   const patchedGlue = sessionTransport + glue
     // Embed the same per-runtime ID into the generated bridge. Some Cronus
     // networking calls run in worker realms where page globals are not shared.
+    // Let the engine enable EXT_render_snorm when the browser exposes it;
+    // otherwise SNORM renderbuffer formats are rejected by WebGL2.
+    .replace('"EXT_disjoint_timer_query_webgl2", "EXT_texture_norm16"',
+      '"EXT_disjoint_timer_query_webgl2", "EXT_render_snorm", "EXT_texture_norm16"')
     .replace(udpFrom, `var relay = new URL(scriptDirectory + "__cronus/udp?session=" + encodeURIComponent(${sessionLiteral}), location.href);`)
     .replace(dnsFrom, `x.open("GET", scriptDirectory + "__cronus/dns?v6=" + v6 + "&name=" + encodeURIComponent(UTF8ToString(name)) + "&session=" + encodeURIComponent(${sessionLiteral}), false);`)
     .replaceAll(httpFrom, `x.setRequestHeader("x-cronus-headers", b64(UTF8ToString(headers) + "\\nx-cronus-session: " + ${sessionLiteral}));\n    x.setRequestHeader("x-cronus-session", ${sessionLiteral});`);

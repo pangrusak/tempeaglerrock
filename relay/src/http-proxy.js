@@ -131,7 +131,12 @@ function isBedrockTlsFallback(url, error) {
 }
 const retryDelay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function fetchWithSafeRetries(fetchImpl, url, init, {method, hostname, logger}) {
-  const maxAttempts = method === 'GET' || method === 'HEAD' ? 3 : 1;
+  // Catalog/Search is a read-only PlayFab operation despite using POST. Retry
+  // only this exact endpoint on connection failures; other POSTs may mutate state.
+  const safePlayFabSearch = method === 'POST' &&
+    hostname.toLowerCase() === '20ca2.playfabapi.com' &&
+    /^\/catalog\/search\/?$/i.test(new URL(url).pathname);
+  const maxAttempts = method === 'GET' || method === 'HEAD' || safePlayFabSearch ? 3 : 1;
   for (let attempt=1;;attempt++) { try { return await fetchImpl(url,init); } catch(error) {
     const codes=networkFailureCodes(error);
     if(!codes.some(code=>RETRYABLE_NETWORK_CODES.has(code))||attempt>=maxAttempts)throw error;
