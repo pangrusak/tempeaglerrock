@@ -64,10 +64,18 @@ test('accepts CRLF-delimited headers', async () => {
 });
 
 test('rejects a Cronus HTTP destination outside the allowlist', async () => {
+  const events = [];
   const request = new Request('http://relay/__cronus/http', {method: 'POST', headers: {'x-cronus-method': 'GET', 'x-cronus-url': Buffer.from('https://evil.example/').toString('base64'), 'x-cronus-headers': Buffer.from('').toString('base64')}});
-  const response = await handleHttpProxy(request, {allowedHosts: ['login.example'], fetchImpl: async () => { throw new Error('must not fetch'); }});
+  const response = await handleHttpProxy(request, {
+    allowedHosts: ['login.example'],
+    logger: (event, details) => events.push({event, details}),
+    fetchImpl: async () => { throw new Error('must not fetch'); }
+  });
   assert.equal(response.status, 400);
   assert.match(await response.text(), /allowlist/i);
+  // The guest only sees a generic message, so the log names the refused host.
+  assert.equal(events[0].details.hostname, 'evil.example');
+  assert.equal(events[0].details.status, 400);
 });
 
 
@@ -103,8 +111,25 @@ test('automatically permits official PlayFab subdomains', async () => {
   assert.equal(response.status, 200);
 });
 
+test('automatically permits the Microsoft account sign-in and Bedrock login hosts', async () => {
+  for (const url of [
+    'https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode',
+    'https://login.live.com/oauth20_token.srf',
+    'https://multiplayer.minecraft.net/authentication'
+  ]) {
+    let fetched = false;
+    const response = await requestTo(url, async () => {
+      fetched = true;
+      return new Response('ok');
+    });
+    assert.equal(response.status, 200);
+    assert.equal(fetched, true);
+  }
+});
+
 test('does not treat lookalike hostnames as approved provider domains', async () => {
-  for (const url of ['https://xboxlive.com.attacker.example/', 'https://notxboxlive.com/']) {
+  for (const url of ['https://xboxlive.com.attacker.example/', 'https://notxboxlive.com/',
+    'https://login.microsoftonline.com.attacker.example/', 'https://multiplayer.minecraft.net.attacker.example/']) {
     let fetched = false;
     const response = await requestTo(url, async () => {
       fetched = true;

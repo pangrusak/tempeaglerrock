@@ -1,4 +1,5 @@
 import http from 'node:http';
+import dgram from 'node:dgram';
 import {WebSocketServer} from 'ws';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
@@ -7,8 +8,7 @@ import {attachProxy} from './proxy.js';
 import {handleNodeHttpProxy} from './http-proxy.js';
 import {resolveDns} from './dns.js';
 import {attachUdpProxy, resolveUdpTarget} from './udp.js';
-
-const BEDROCK_RAKNET_PORT = 19132;
+import {createUpnpPortMapper} from './upnp.js';
 
 function csv(value) {
   return String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
@@ -24,20 +24,41 @@ export function createRelayServer({
   attachUdpProxyImpl = attachUdpProxy,
   httpProxyImpl = handleNodeHttpProxy,
   resolveDnsImpl = resolveDns,
+  createUdpSocket = dgram.createSocket,
   dnsSessionWaitMs = 5000,
   logger = (event, details = {}) => console.log(JSON.stringify({scope: 'cronus-relay', event, ...details}))
 } = {}) {
   const allowedHosts = csv(env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
   const httpAllowedHosts = csv(env.CRONUS_HTTP_ALLOWED_HOSTS || env.CRONUS_WS_ALLOWED_HOSTS).map((host) => host.toLowerCase());
-  const allowedOrigins = new Set(csv(env.CRONUS_CORS_ORIGINS ?? env.CRONUS_ALLOWED_ORIGINS ?? 'https://eaglerrock.vercel.app'));
+  const allowedOrigins = new Set(csv(env.CRONUS_CORS_ORIGINS ?? env.CRONUS_ALLOWED_ORIGINS ?? '*'));
   const udpAllowedHosts = csv(env.CRONUS_UDP_ALLOWED_HOSTS ?? '*');
   const udpAllowedPorts = csv(env.CRONUS_UDP_ALLOWED_PORTS ?? '19132');
   const configuredUdpPort = Number(env.CRONUS_UDP_DEFAULT_PORT || 19132);
   const udpDefaultPort = Number.isInteger(configuredUdpPort) && configuredUdpPort >= 1 && configuredUdpPort <= 65535
     ? configuredUdpPort : 19132;
+  const udpPublicHost = String(env.CRONUS_UDP_PUBLIC_HOST || '').trim();
+  const legacyPublicPort = Number(env.CRONUS_UDP_PUBLIC_PORT);
+  const udpPublicPortStart = Number(env.CRONUS_UDP_PUBLIC_PORT_START || legacyPublicPort);
+  const udpPublicPortEnd = Number(env.CRONUS_UDP_PUBLIC_PORT_END ||
+    (env.CRONUS_UDP_PUBLIC_PORT_START ? env.CRONUS_UDP_PUBLIC_PORT_START : legacyPublicPort));
+  const udpIngressEnabled = Boolean(udpPublicHost && Number.isInteger(udpPublicPortStart) &&
+    Number.isInteger(udpPublicPortEnd) && udpPublicPortStart >= 1 && udpPublicPortEnd <= 65535 &&
+    udpPublicPortEnd >= udpPublicPortStart && udpPublicPortEnd - udpPublicPortStart < 4096);
+  const udpUpnpEnabled = /^(1|true|yes)$/i.test(String(env.CRONUS_UDP_UPNP || ''));
   const dnsSessions = new Map();
   const dnsWaiters = new Map();
   const netherNetPending = new Map();
+  const netherNetIngressSessions = new Map();
+  const ingressAllocations = new Map();
+  const reservedIngressPorts = new Set();
+  const reservedPublicPorts = new Set();
+  const preserveGuestPort = udpUpnpEnabled && /^(1|true|yes)$/i.test(String(env.CRONUS_UDP_PRESERVE_GUEST_PORT || ''));
+  let upnpMapperPromise;
+
+  function getUpnpMapper() {
+    if (!upnpMapperPromise) upnpMapperPromise = createUpnpPortMapper({logger});
+    return upnpMapperPromise;
+  }
 
   function originAllowed(origin) {
     return !origin || allowedOrigins.has('*') || allowedOrigins.has(origin);
@@ -56,13 +77,154 @@ export function createRelayServer({
     return true;
   }
 
+  function scheduleIngressCleanup(entry) {
+    clearTimeout(entry.expiryTimer);
+    if (entry.refs) return;
+    entry.expiryTimer = setTimeout(() => {
+      if (entry.refs || netherNetIngressSessions.get(entry.session) !== entry) return;
+      netherNetIngressSessions.delete(entry.session);
+      reservedIngressPorts.delete(entry.port);
+      reservedPublicPorts.delete(entry.externalPort);
+      try { entry.socket.close(); } catch {}
+      if (entry.upnpMapped) void getUpnpMapper().then(mapper => mapper.unmap(entry.externalPort)).catch(error =>
+        logger('udp.upnp_unmap_error', {port: entry.externalPort, message: String(error?.message || error).slice(0, 100)}));
+      logger('udp.ingress_released', {port: entry.externalPort, localPort: entry.port});
+    }, 120000);
+    entry.expiryTimer.unref?.();
+  }
+
+  async function allocateIngressSession(session, externalPortHint) {
+    let lastError;
+    for (let port = udpPublicPortStart; port <= udpPublicPortEnd; port++) {
+      if (reservedIngressPorts.has(port)) continue;
+      const externalPort = preserveGuestPort && Number.isInteger(externalPortHint) ? externalPortHint : port;
+      if (reservedPublicPorts.has(externalPort)) continue;
+      reservedIngressPorts.add(port);
+      reservedPublicPorts.add(externalPort);
+      const socket = createUdpSocket('udp4');
+      let upnpMapped = false;
+      try {
+        await new Promise((resolveBind, rejectBind) => {
+          const onError = error => rejectBind(error);
+          socket.once('error', onError);
+          socket.bind(port, env.CRONUS_UDP_BIND_HOST || '0.0.0.0', () => {
+            socket.removeListener('error', onError);
+            resolveBind();
+          });
+        });
+        if (udpUpnpEnabled) {
+          await (await getUpnpMapper()).map(externalPort, port, `Cronus NetherNet ${externalPort}`);
+          upnpMapped = true;
+        }
+        const entry = {session, port, externalPort, socket, refs: 0, expiryTimer: null, upnpMapped};
+        socket.on('error', error => logger('udp.ingress_error', {
+          port, code: error?.code || null, name: error?.name || 'Error'
+        }));
+        netherNetIngressSessions.set(session, entry);
+        scheduleIngressCleanup(entry);
+        logger('udp.ingress_bound', {port: externalPort, localPort: port, activePortCount: netherNetIngressSessions.size});
+        return entry;
+      } catch (error) {
+        lastError = error;
+        reservedIngressPorts.delete(port);
+        reservedPublicPorts.delete(externalPort);
+        try { socket.close(); } catch {}
+        if (upnpMapped) void getUpnpMapper().then(mapper => mapper.unmap(externalPort)).catch(() => {});
+      }
+    }
+    throw lastError || new Error('public UDP ingress port range is full');
+  }
+
+  async function getIngressSession(session, externalPortHint) {
+    const current = netherNetIngressSessions.get(session);
+    if (current) {
+      clearTimeout(current.expiryTimer);
+      if (!current.refs) scheduleIngressCleanup(current);
+      return current;
+    }
+    let allocation = ingressAllocations.get(session);
+    if (!allocation) {
+      allocation = allocateIngressSession(session, externalPortHint);
+      ingressAllocations.set(session, allocation);
+    }
+    try { return await allocation; }
+    finally { if (ingressAllocations.get(session) === allocation) ingressAllocations.delete(session); }
+  }
+
   function destinationForGuest(target) {
     const destination = {host: target.host, address: target.address, port: target.port};
     if (target.source === 'nethernet') {
       destination.source = 'nethernet';
       destination.candidateType = target.candidateType;
+      destination.candidatePort = target.candidatePort;
+      destination.candidateEndpoints = target.candidateEndpoints;
+      destination.clientIceUfrag = target.clientIceUfrag || null;
+      destination.clientIcePassword = target.clientIcePassword || null;
+      if (target.ingressEntry) {
+        const entry = target.ingressEntry;
+        entry.refs++;
+        clearTimeout(entry.expiryTimer);
+        destination.ingressSocket = entry.socket;
+        destination.onIngressActivity = () => scheduleIngressCleanup(entry);
+        destination.onIngressRelease = () => {
+          entry.refs = Math.max(0, entry.refs - 1);
+          scheduleIngressCleanup(entry);
+        };
+      }
     }
     return destination;
+  }
+
+  function rewriteOfferForUdpIngress(sdp, publicAddress, publicPort) {
+    if (!udpIngressEnabled || !sdp) return null;
+    const lines = String(sdp).split(/\r?\n/);
+    let rewritten = false;
+    const output = [];
+    for (const line of lines) {
+      if (!line.startsWith('a=candidate:')) {
+        output.push(line);
+        continue;
+      }
+      if (rewritten) continue;
+      const match = line.match(/^a=candidate:(\S+)\s+(\d+)\s+(UDP|udp)\s+(\d+)\s+(\S+)\s+(\d+)\s+typ\s+\S+(.*)$/);
+      if (!match || Number(match[2]) !== 1 || !net.isIPv4(match[5])) continue;
+      const [, foundation, component, , priority, address, port, attributes] = match;
+      output.push(`a=candidate:${foundation} ${component} udp ${priority} ${publicAddress} ${publicPort} typ srflx raddr ${address} rport ${port}${attributes}`);
+      rewritten = true;
+    }
+    if (!rewritten) return null;
+    return output.join('\r\n');
+  }
+
+  function extractIceUfrag(sdp) {
+    const match = String(sdp || '').match(/^a=ice-ufrag:([^\r\n]+)$/m);
+    return match?.[1]?.trim() || null;
+  }
+
+  function extractIcePassword(sdp) {
+    const match = String(sdp || '').match(/^a=ice-pwd:([^\r\n]+)$/m);
+    return match?.[1]?.trim() || null;
+  }
+
+  async function prepareNetherNetOffer({session, sdp}) {
+    markNetherNetPending(session);
+    if (!udpIngressEnabled) return null;
+    try {
+      const candidate = String(sdp || '').match(/^a=candidate:\S+\s+1\s+UDP\s+\d+\s+\S+\s+(\d+)\s+typ\s+host/im);
+      const guestPort = candidate ? Number(candidate[1]) : null;
+      const entry = await getIngressSession(session, guestPort);
+      entry.clientIceUfrag = extractIceUfrag(sdp);
+      entry.clientIcePassword = extractIcePassword(sdp);
+      const publicEndpoint = await resolveUdpTarget({host: udpPublicHost, port: entry.externalPort}, undefined,
+        {allowedHosts: ['*'], allowedPorts: [String(entry.externalPort)]});
+      const rewritten = rewriteOfferForUdpIngress(sdp, publicEndpoint.address, entry.externalPort);
+      if (!rewritten) throw new Error('no IPv4 UDP ICE candidate in offer');
+      return {sdp: rewritten};
+    } catch (error) {
+      logger('udp.ingress_offer_unavailable', {reason: String(error?.message || error).slice(0, 100)});
+      error.fatal = true;
+      throw error;
+    }
   }
 
   function notifyDnsWaiters(session, target) {
@@ -113,42 +275,23 @@ export function createRelayServer({
       : net.isIPv4(hostname) ? [hostname] : await resolveDnsImpl(hostname, 0);
     const dnsSet = new Set(resolvedAddresses);
     const ordered = [...candidates].sort((a, b) => b.priority - a.priority);
+    const routes = [];
     for (const candidate of ordered) {
       const dnsAuthorized = dnsSet.has(candidate.address);
       if (!secure && !dnsAuthorized && !explicitlyAllowedHost) continue;
       const authorization = secure ? 'https-signaling' : dnsAuthorized ? 'signaling-dns' : 'explicit-host-allowlist';
       try {
-        // The SDP candidate port is a WebRTC ICE port and does not answer RakNet. Bedrock game traffic
-        // (RakNet) goes to 19132 on the candidate's address, which is what the server answers.
+        // NetherNet media (STUN, DTLS and SCTP data channels) runs on the ICE port that the
+        // signaling answer advertises. A RakNet packet cannot be made compatible by changing
+        // its destination port, so this path only pins the advertised ICE endpoint.
         const resolved = await resolveUdpTarget(
-          {host: hostname, address: candidate.address, port: BEDROCK_RAKNET_PORT},
+          {host: hostname, address: candidate.address, port: candidate.port},
           undefined,
-          {allowedHosts: udpAllowedHosts, allowedPorts: [String(BEDROCK_RAKNET_PORT)]}
+          {allowedHosts: udpAllowedHosts, allowedPorts: [String(candidate.port)]}
         );
-        const target = {
-          ...resolved,
-          source: 'nethernet',
-          candidateType: candidate.type,
-          expiresAt: Date.now() + DNS_SESSION_TTL_MS
-        };
-        dnsSessions.delete(session);
-        dnsSessions.set(session, target);
-        netherNetPending.delete(session);
-        notifyDnsWaiters(session, target);
-        while (dnsSessions.size > MAX_DNS_SESSIONS) dnsSessions.delete(dnsSessions.keys().next().value);
-        logger('udp.nethernet_candidate_pinned', {
-          hostname,
-          candidateType: candidate.type,
-          candidatePort: candidate.port,
-          port: BEDROCK_RAKNET_PORT,
-          authorization
-        });
-        return {
-          accepted: true,
-          candidateType: candidate.type,
-          port: BEDROCK_RAKNET_PORT,
-          authorization
-        };
+        if (!routes.some(route => route.address === resolved.address && route.port === resolved.port)) {
+          routes.push({address: resolved.address, port: resolved.port, candidateType: candidate.type});
+        }
       } catch (error) {
         logger('udp.nethernet_candidate_rejected', {
           hostname,
@@ -158,7 +301,37 @@ export function createRelayServer({
         });
       }
     }
-    return {accepted: false, reason: 'no-public-candidate-authorized-by-tls-dns-or-host-allowlist'};
+    if (!routes.length) return {accepted: false, reason: 'no-public-candidate-authorized-by-tls-dns-or-host-allowlist'};
+    const primary = routes[0];
+    const authorization = secure ? 'https-signaling' : explicitlyAllowedHost ? 'explicit-host-allowlist' : 'signaling-dns';
+    const target = {
+      host: normalizedHostname,
+      address: primary.address,
+      port: primary.port,
+      source: 'nethernet',
+      candidateType: primary.candidateType,
+      candidatePort: primary.port,
+      candidateEndpoints: routes,
+      ...(udpIngressEnabled && netherNetIngressSessions.has(session)
+        ? {ingressEntry: netherNetIngressSessions.get(session),
+            clientIceUfrag: netherNetIngressSessions.get(session).clientIceUfrag || null,
+            clientIcePassword: netherNetIngressSessions.get(session).clientIcePassword || null} : {}),
+      expiresAt: Date.now() + DNS_SESSION_TTL_MS
+    };
+    dnsSessions.delete(session);
+    dnsSessions.set(session, target);
+    netherNetPending.delete(session);
+    notifyDnsWaiters(session, target);
+    while (dnsSessions.size > MAX_DNS_SESSIONS) dnsSessions.delete(dnsSessions.keys().next().value);
+    logger('udp.nethernet_candidate_pinned', {
+      hostname,
+      candidateType: primary.candidateType,
+      candidatePort: primary.port,
+      candidateCount: routes.length,
+      authorization
+    });
+    return {accepted: true, candidateType: primary.candidateType, port: primary.port,
+      candidateCount: routes.length, authorization};
   }
 
   function waitForDnsDestination(session) {
@@ -218,13 +391,17 @@ export function createRelayServer({
       response.writeHead(200, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store'});
       response.end(JSON.stringify({
         service: 'cronus-relay',
-        version: 'nethernet-candidate-routing-v1',
+        version: 'nethernet-media-routing-v5',
         commit: env.RAILWAY_GIT_COMMIT_SHA || null,
         features: {
           sessionCorrelatedSignaling: true,
           netherNetCandidateRouting: true,
+          netherNetMediaRouting: true,
+          netherNetRateLimits: true,
           numericIpv4Dns: true,
-          legacyRakNetFallback: true
+          guestUdpEndpointFraming: true,
+          legacyRakNetFallback: false,
+          netherNetPublicUdpIngress: udpIngressEnabled
         }
       }));
       return;
@@ -254,7 +431,7 @@ export function createRelayServer({
       httpProxyImpl(request, response, {
         allowedHosts: httpAllowedHosts,
         logger,
-        onNetherNetOffer: ({session}) => markNetherNetPending(session),
+        onNetherNetOffer: prepareNetherNetOffer,
         onNetherNetAnswer: publishNetherNetCandidate
       }).catch(() => {
         if (!response.headersSent) { response.writeHead(502); response.end('proxy failure'); }
@@ -266,6 +443,17 @@ export function createRelayServer({
   });
 
   const wss = new WebSocketServer({noServer: true, maxPayload: 1024 * 1024});
+  server.on('close', () => {
+    for (const entry of netherNetIngressSessions.values()) {
+      clearTimeout(entry.expiryTimer);
+      try { entry.socket.close(); } catch {}
+      if (entry.upnpMapped) void getUpnpMapper().then(mapper => mapper.unmap(entry.externalPort)).catch(error =>
+        logger('udp.upnp_unmap_error', {port: entry.externalPort, message: String(error?.message || error).slice(0, 100)}));
+    }
+    netherNetIngressSessions.clear();
+    reservedIngressPorts.clear();
+    reservedPublicPorts.clear();
+  });
   server.on('upgrade', (request, socket, head) => {
     let url;
     try { url = new URL(request.url, 'http://relay'); }

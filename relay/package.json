@@ -2,7 +2,11 @@
   "name": "cronus-network-relay",
   "private": true,
   "type": "module",
-  "scripts": {"test": "node --test", "start": "node src/server.js"},
+  "scripts": {
+    "test": "node --test",
+    "start": "node src/server.js",
+    "start:public": "powershell -NoProfile -ExecutionPolicy Bypass -File ./start-public.ps1"
+  },
   "engines": {"node": ">=20"},
   "dependencies": {"ws": "^8.18.0"}
 }

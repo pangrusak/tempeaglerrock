@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import dgram from 'node:dgram';
 import {createRelayServer} from '../src/server.js';
+import {handleNodeHttpProxy} from '../src/http-proxy.js';
+import {attachUdpProxy} from '../src/udp.js';
 import {WebSocket} from 'ws';
 
 async function withServer(options, run) {
@@ -252,19 +255,21 @@ test('NetherNet SDP candidate replaces the default DNS port for the matching run
       session,
       hostname: 'mc.example.net',
       candidates: [
-        {address: '8.8.8.8', port: 19132, priority: 1694498815, type: 'srflx', transport: 'udp'}
+        {address: '8.8.8.8', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
       ]
     });
-    assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 19132, authorization: 'signaling-dns'});
+    assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 52341,
+      authorization: 'signaling-dns'});
     await closed;
   });
 
   assert.deepEqual(destination, {
     host: 'mc.example.net',
     address: '8.8.8.8',
-    port: 19132,
+    port: 52341,
     source: 'nethernet',
-    candidateType: 'srflx'
+    candidateType: 'srflx',
+    candidatePort: 52341
   });
 });
 
@@ -321,10 +326,11 @@ test('numeric candidate DNS lookups do not overwrite the pinned NetherNet UDP po
         session,
         hostname: 'mc.example.net',
         candidates: [
-          {address: '8.8.8.8', port: 19132, priority: 1694498815, type: 'srflx', transport: 'udp'}
+          {address: '8.8.8.8', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
         ]
       });
-      assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 19132});
+      assert.deepEqual(route, {accepted: true, candidateType: 'srflx', port: 52341,
+        authorization: 'signaling-dns'});
       response.writeHead(200);
       response.end('ok');
     },
@@ -349,9 +355,10 @@ test('numeric candidate DNS lookups do not overwrite the pinned NetherNet UDP po
   assert.deepEqual(destination, {
     host: 'mc.example.net',
     address: '8.8.8.8',
-    port: 19132,
+    port: 52341,
     source: 'nethernet',
-    candidateType: 'srflx'
+    candidateType: 'srflx',
+    candidatePort: 52341
   });
 });
 
@@ -369,7 +376,7 @@ test('explicit UDP host allowlisting permits a public ICE candidate on a separat
         session,
         hostname: 'mc.example.net',
         candidates: [
-          {address: '1.1.1.1', port: 19132, priority: 1694498815, type: 'srflx', transport: 'udp'}
+          {address: '1.1.1.1', port: 26011, priority: 1694498815, type: 'srflx', transport: 'udp'}
         ]
       });
       response.writeHead(200);
@@ -391,14 +398,16 @@ test('explicit UDP host allowlisting permits a public ICE candidate on a separat
     await new Promise(resolve => ws.once('close', resolve));
   });
   assert.deepEqual(route, {
-    accepted: true, candidateType: 'srflx', port: 19132, authorization: 'explicit-host-allowlist'
+    accepted: true, candidateType: 'srflx', port: 26011,
+    authorization: 'explicit-host-allowlist'
   });
   assert.deepEqual(destination, {
     host: 'mc.example.net',
     address: '1.1.1.1',
-    port: 19132,
+    port: 26011,
     source: 'nethernet',
-    candidateType: 'srflx'
+    candidateType: 'srflx',
+    candidatePort: 26011
   });
 });
 
@@ -414,18 +423,118 @@ test('relay status exposes only non-secret capability and build metadata', async
     const status = await response.json();
     assert.deepEqual(status, {
       service: 'cronus-relay',
-      version: 'nethernet-candidate-routing-v1',
+      version: 'nethernet-media-routing-v2',
       commit: 'test-commit-sha',
       features: {
         sessionCorrelatedSignaling: true,
         netherNetCandidateRouting: true,
+        netherNetMediaRouting: true,
         numericIpv4Dns: true,
-        legacyRakNetFallback: true
+        legacyRakNetFallback: false,
+        netherNetPublicUdpIngress: false
       }
     });
   });
 });
 
+
+test('NetherNet media reaches the advertised ICE port and the reply returns to the guest', async () => {
+  const session = 'a1b2c3d4-1111-4222-8333-444455556666';
+  const candidateAddress = '8.8.8.8';
+  const udpServer = dgram.createSocket('udp4');
+  const serverPacket = new Promise((resolve, reject) => {
+    udpServer.once('message', (message, rinfo) => {
+      udpServer.send(message, rinfo.port, rinfo.address, error => error && reject(error));
+      resolve({message, rinfo});
+    });
+    udpServer.once('error', reject);
+  });
+  const withTimeout = (promise, message) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(message)), 3000).unref?.())
+  ]);
+  await new Promise((resolve, reject) => {
+    udpServer.once('error', reject);
+    udpServer.bind(0, '127.0.0.1', resolve);
+  });
+  const candidatePort = udpServer.address().port;
+  let connectedTo = null;
+  let ws;
+
+  try {
+    await withServer({
+      env: {CRONUS_UDP_ALLOWED_HOSTS: '*', CRONUS_UDP_ALLOWED_PORTS: '19132'},
+      resolveDnsImpl: async () => [candidateAddress],
+      httpProxyImpl: (request, response, options) => handleNodeHttpProxy(request, response, {
+        ...options,
+        fetchImpl: async () => new Response([
+          'v=0',
+          'a=fingerprint:sha-256 server',
+          'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+          `a=candidate:1 1 udp 1694498815 ${candidateAddress} ${candidatePort} typ srflx`,
+          'a=end-of-candidates'
+        ].join('\n'), {status: 200, headers: {'content-type': 'application/sdp'}})
+      }),
+      attachUdpProxyImpl(client, options) {
+        attachUdpProxy(client, {
+          ...options,
+          createSocket() {
+            const socket = dgram.createSocket('udp4');
+            const connect = socket.connect.bind(socket);
+            // The relay rejects loopback candidates. Keep the advertised address and port for
+            // the assertions, but send the real datagram to the local fake server.
+            socket.connect = (port, address, callback) => {
+              connectedTo = {port, address};
+              return connect(port, '127.0.0.1', callback);
+            };
+            return socket;
+          }
+        });
+      }
+    }, async base => {
+      const signaling = await fetch(base + '/__cronus/http', {
+        method: 'POST',
+        headers: {
+          'x-cronus-method': 'POST',
+          'x-cronus-url': Buffer.from('http://join.example:19132/v1/join/network-1').toString('base64'),
+          'x-cronus-headers': Buffer.from('Content-Type: application/sdp').toString('base64'),
+          'x-cronus-session': session
+        },
+        body: ['v=0', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+          'a=candidate:2 1 udp 2130706431 192.0.2.10 45000 typ host'].join('\n')
+      });
+      assert.equal(signaling.headers.get('x-cronus-status'), '200');
+
+      ws = new WebSocket(base.replace(/^http/, 'ws') + '/__cronus/udp?session=' + session);
+      const opened = new Promise((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+      });
+      const replied = new Promise((resolve, reject) => {
+        ws.once('message', data => resolve(Buffer.from(data)));
+        ws.once('error', reject);
+      });
+      await opened;
+
+      const bindingRequest = Buffer.alloc(20);
+      bindingRequest.writeUInt16BE(0x0001, 0);
+      bindingRequest.writeUInt32BE(0x2112a442, 4);
+      ws.send(bindingRequest, {binary: true});
+
+      const {message} = await withTimeout(serverPacket, 'STUN request did not reach the advertised candidate port');
+      assert.deepEqual(message, bindingRequest);
+      assert.deepEqual(connectedTo, {port: candidatePort, address: candidateAddress});
+      assert.deepEqual(await withTimeout(replied, 'UDP reply did not return over the WebSocket'), bindingRequest);
+      await new Promise(resolve => {
+        ws.once('close', resolve);
+        ws.close();
+      });
+    });
+  } finally {
+    ws?.close();
+    udpServer.close();
+  }
+});
 
 test('TLS-authenticated signaling may advertise a different public ICE candidate host', async () => {
   const session = 'f3c0f4d1-6f19-4d28-a6a1-9a4e6a3f9d14';
@@ -441,7 +550,7 @@ test('TLS-authenticated signaling may advertise a different public ICE candidate
         hostname: 'join.example.net',
         secure: true,
         candidates: [
-          {address: '1.1.1.1', port: 19132, priority: 1694498815, type: 'srflx', transport: 'udp'}
+          {address: '1.1.1.1', port: 52341, priority: 1694498815, type: 'srflx', transport: 'udp'}
         ]
       });
       response.writeHead(200);
@@ -466,13 +575,15 @@ test('TLS-authenticated signaling may advertise a different public ICE candidate
     await new Promise(resolve => ws.once('close', resolve));
   });
   assert.deepEqual(route, {
-    accepted: true, candidateType: 'srflx', port: 19132, authorization: 'https-signaling'
+    accepted: true, candidateType: 'srflx', port: 52341,
+    authorization: 'https-signaling'
   });
   assert.deepEqual(destination, {
     host: 'join.example.net',
     address: '1.1.1.1',
-    port: 19132,
+    port: 52341,
     source: 'nethernet',
-    candidateType: 'srflx'
+    candidateType: 'srflx',
+    candidatePort: 52341
   });
 });

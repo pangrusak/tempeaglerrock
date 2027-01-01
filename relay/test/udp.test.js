@@ -64,6 +64,29 @@ test('UDP WebSocket forwards binary datagrams in both directions without changin
   assert.equal(socket.closed, true);
 });
 
+test('UDP relay clamps RakNet MTU discovery packets to fit a 1280-byte path', async () => {
+  const client = new FakeClient();
+  const socket = new FakeSocket();
+  attachUdpProxy(client, {
+    lookup: async () => [{address: '8.8.8.8', family: 4}],
+    createSocket: () => socket
+  });
+  client.emit('message', Buffer.from(JSON.stringify({host: 'mc.example.net', port: 19132})), false);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const open = Buffer.alloc(1418);
+  open[0] = 0x05;
+  client.emit('message', open, true);
+  assert.equal(socket.sent.length, 1);
+  assert.equal(socket.sent[0].length, 1200);
+  assert.equal(socket.sent[0][0], 0x05);
+
+  const game = Buffer.alloc(1300);
+  game[0] = 0x84;
+  client.emit('message', game, true);
+  assert.equal(socket.sent[1].length, 1300);
+});
+
 test('UDP WebSocket rejects malformed setup and never opens a socket', async () => {
   const client = new FakeClient();
   let opened = false;
@@ -121,6 +144,50 @@ test('UDP relay accepts a server candidate port only when supplied by the truste
   client.emit('message', Buffer.from([0x00, 0x01]), true);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(socket.connected, {port: 52341, address: '8.8.8.8'});
+});
+
+test('NetherNet STUN datagram uses the advertised ICE candidate port', async () => {
+  const client = new FakeClient();
+  const socket = new FakeSocket();
+  attachUdpProxy(client, {
+    resolveDestination: async () => ({
+      host: 'mc.example.net',
+      address: '8.8.8.8',
+      port: 52341,
+      source: 'nethernet',
+      candidateType: 'srflx',
+      candidatePort: 52341
+    }),
+    createSocket: () => socket
+  });
+  const bindingRequest = Buffer.alloc(20);
+  bindingRequest.writeUInt16BE(0x0001, 0);
+  bindingRequest.writeUInt32BE(0x2112a442, 4);
+  client.emit('message', bindingRequest, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.connected, {port: 52341, address: '8.8.8.8'});
+  assert.deepEqual(socket.sent, [bindingRequest]);
+});
+
+test('RakNet datagrams stay on the signaled ICE port without protocol translation', async () => {
+  const client = new FakeClient();
+  const socket = new FakeSocket();
+  attachUdpProxy(client, {
+    resolveDestination: async () => ({
+      host: 'mc.example.net',
+      address: '8.8.8.8',
+      port: 52341,
+      source: 'nethernet',
+      candidateType: 'srflx',
+      candidatePort: 52341
+    }),
+    createSocket: () => socket
+  });
+  const ping = Buffer.from([0x01, 0x00, 0xff, 0x7f]);
+  client.emit('message', ping, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.connected, {port: 52341, address: '8.8.8.8'});
+  assert.deepEqual(socket.sent, [ping]);
 });
 
 test('UDP relay does not trust a client-supplied NetherNet source marker', async () => {

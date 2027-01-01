@@ -1,7 +1,14 @@
 const MAX_URL = 2048;
 const MAX_BODY = 4 * 1024 * 1024;
 const allowedMethods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
-const trustedHostSuffixes = ['xboxlive.com', 'minecraft-services.net', 'playfabapi.com'];
+const trustedHostSuffixes = ['xboxlive.com', 'minecraft-services.net', 'playfabapi.com', 'minecraft.net'];
+// Microsoft account sign-in: the device code, the token exchange, and the
+// Bedrock login chain. The guest sends these over the HTTP bridge.
+const trustedAccountHosts = new Set([
+  'login.live.com',
+  'login.microsoftonline.com',
+  'multiplayer.minecraft.net'
+]);
 const trustedExactHosts = new Set([
   'play.enchanted.gg',
   'play.inpvp.net',
@@ -97,7 +104,14 @@ function validateUrl(raw, allowedHosts) {
   const exactMatch = allowedHosts.some((host) => host === '*' || host.toLowerCase().replace(/\.$/, '') === hostname);
   const trustedProviderMatch = trustedHostSuffixes.some((suffix) => hostname === suffix || hostname.endsWith('.' + suffix));
   const bedrockPortRequest = url.port === '19132';
-  if (!bedrockPortRequest && !exactMatch && !trustedProviderMatch && !trustedExactHosts.has(hostname)) throw new Error('destination host not allowlisted');
+  if (!bedrockPortRequest && !exactMatch && !trustedProviderMatch && !trustedExactHosts.has(hostname) &&
+      !trustedAccountHosts.has(hostname)) {
+    // Name the rejected host: the guest only gets a generic error, and this is the
+    // same hostname the success path already logs.
+    const error = new Error('destination host not allowlisted');
+    error.destinationHost = hostname;
+    throw error;
+  }
   return url;
 }
 
@@ -126,7 +140,7 @@ async function fetchWithSafeRetries(fetchImpl, url, init, {method, hostname, log
   }}
 }
 
-export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = fetch, logger = () => {}, onNetherNetOffer = null, onNetherNetAnswer = null} = {}) {
+export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = fetch, logger = () => {}, onNetherNetOffer = null, onNetherNetAnswer = null, deferNetherNetAnswer = false} = {}) {
   const startedAt = Date.now();
   let hostname = null, method = null, signalingDetails = {};
   try {
@@ -143,7 +157,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
       throw new Error('conflicting network session identifiers');
     }
     const networkSession = transportSession || embeddedSession || '';
-    const body = method === 'GET' || method === 'HEAD' ? undefined : await request.arrayBuffer();
+    let body = method === 'GET' || method === 'HEAD' ? undefined : await request.arrayBuffer();
     // Record NetherNet signaling without exposing the opaque NetworkID or SDP identity assertion.
     const isNetherNetSignaling = url.pathname === '/v1/join' || /^\/v1\/join\/[^/]+\/?$/.test(url.pathname);
     const diagnosticPath = isNetherNetSignaling
@@ -152,7 +166,7 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     const requestContentType = Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type')?.[1] || null;
     const requestMediaType = mediaType(requestContentType);
     const sessionValid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(networkSession);
-    const requestText = isNetherNetSignaling && requestMediaType === 'application/sdp' && body
+    let requestText = isNetherNetSignaling && requestMediaType === 'application/sdp' && body
       ? new TextDecoder('utf-8', {fatal: false}).decode(body)
       : '';
     signalingDetails = isNetherNetSignaling
@@ -166,8 +180,22 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     const isNetherNetOffer = method === 'POST' && /^\/v1\/join\/[^/]+\/?$/.test(url.pathname) &&
       requestMediaType === 'application/sdp' && sessionValid;
     if (isNetherNetOffer && typeof onNetherNetOffer === 'function') {
-      try { await onNetherNetOffer({session: networkSession, hostname}); }
-      catch (error) { logger('nethernet.offer_tracking_error', {name: error?.name || 'Error'}); }
+      try {
+        const offerRoute = await onNetherNetOffer({session: networkSession, hostname, sdp: requestText});
+        if (typeof offerRoute?.sdp === 'string' && offerRoute.sdp !== requestText) {
+          requestText = offerRoute.sdp;
+          body = new TextEncoder().encode(requestText);
+          for (const name of Object.keys(headers)) if (name.toLowerCase() === 'content-length') delete headers[name];
+          signalingDetails.requestBytes = body.byteLength;
+          signalingDetails.requestSdp = summarizeNetherNetSdp(requestText);
+          signalingDetails.offerCandidateRewritten = true;
+          logger('nethernet.offer_candidate_rewritten', {hostname, sessionValid, candidateCount: 1});
+        }
+      }
+      catch (error) {
+        logger('nethernet.offer_tracking_error', {name: error?.name || 'Error'});
+        if (error?.fatal) throw error;
+      }
     }
     // Never let fetch follow an unchecked redirect to a different destination.
     // The guest can inspect Location and issue a new request, which is revalidated here.
@@ -191,28 +219,36 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     const responseContentType = upstream.headers.get('content-type');
     const responseMediaType = mediaType(responseContentType);
     let responseDetails = {};
+    let deferredNetherNetAnswer = null;
     if (isNetherNetSignaling && responseMediaType === 'application/sdp') {
       const responseSdp = new TextDecoder('utf-8', {fatal: false}).decode(bytes);
       responseDetails.responseSdp = summarizeNetherNetSdp(responseSdp);
       if (isNetherNetOffer && upstream.status >= 200 && upstream.status < 300 && typeof onNetherNetAnswer === 'function') {
-        try {
-          const route = await onNetherNetAnswer({
+        const answer = {
             session: networkSession,
             hostname,
             secure: url.protocol === 'https:',
             candidates: extractNetherNetCandidates(responseSdp)
-          });
-          if (route && typeof route === 'object') {
-            responseDetails.udpCandidateRoute = {
-              accepted: route.accepted === true,
-              reason: typeof route.reason === 'string' ? route.reason.slice(0, 80) : null,
-              candidateType: typeof route.candidateType === 'string' ? route.candidateType : null,
-              port: Number.isInteger(route.port) ? route.port : null,
-              authorization: typeof route.authorization === 'string' ? route.authorization : null
-            };
+          };
+        if (deferNetherNetAnswer) {
+          deferredNetherNetAnswer = answer;
+          responseDetails.udpCandidateRoute = {deferredUntilHttpResponseSent: true};
+        } else {
+          try {
+            const route = await onNetherNetAnswer(answer);
+            if (route && typeof route === 'object') {
+              responseDetails.udpCandidateRoute = {
+                accepted: route.accepted === true,
+                reason: typeof route.reason === 'string' ? route.reason.slice(0, 80) : null,
+                candidateType: typeof route.candidateType === 'string' ? route.candidateType : null,
+                port: Number.isInteger(route.port) ? route.port : null,
+                candidateCount: Number.isInteger(route.candidateCount) ? route.candidateCount : 1,
+                authorization: typeof route.authorization === 'string' ? route.authorization : null
+              };
+            }
+          } catch (error) {
+            logger('nethernet.answer_tracking_error', {name: error?.name || 'Error'});
           }
-        } catch (error) {
-          logger('nethernet.answer_tracking_error', {name: error?.name || 'Error'});
         }
       }
     } else if (isNetherNetSignaling && url.pathname === '/v1/join' && responseMediaType === 'application/json') {
@@ -231,10 +267,12 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
     }
     logger('http.upstream_response', {method, hostname, status: upstream.status, bytes: bytes.byteLength, durationMs: Date.now() - startedAt,
       ...signalingDetails, ...(isNetherNetSignaling ? {responseContentType, ...responseDetails} : {})});
-    return new Response(bytes, {
+    const proxiedResponse = new Response(bytes, {
       status: 200,
       headers: {'x-cronus-status': String(upstream.status), 'x-cronus-headers': Buffer.from(responseHeaders.join('\n')).toString('base64')}
     });
+    if (deferredNetherNetAnswer) proxiedResponse.cronusNetherNetAnswer = deferredNetherNetAnswer;
+    return proxiedResponse;
   } catch (error) {
     // Fetch errors often wrap the useful socket/TLS/DNS failure in error.cause.
     // Log only diagnostic fields: never request headers, bodies, or credentials.
@@ -243,7 +281,8 @@ export async function handleHttpProxy(request, {allowedHosts = [], fetchImpl = f
       (error?.name === 'TypeError' && /^fetch failed$/i.test(String(error?.message || '')));
     const status = upstreamNetworkFailure ? 502 : 400;
     const message = upstreamNetworkFailure ? 'upstream connection failed' : String(error.message || error);
-    logger('http.upstream_error', {method, hostname, status, durationMs: Date.now() - startedAt, ...signalingDetails,
+    logger('http.upstream_error', {method, hostname: hostname || error?.destinationHost || null, status,
+      durationMs: Date.now() - startedAt, ...signalingDetails,
       name: error?.name || 'Error', message: String(error?.message || 'unknown error').slice(0, 160),
       causeName: error?.cause?.name || null, causeCode: error?.cause?.code || null,
       causeMessage: String(error?.cause?.message || '').slice(0, 160), networkCodes: codes.slice(0, 8)});
@@ -262,7 +301,23 @@ export async function handleNodeHttpProxy(req, res, options) {
   let size = 0;
   for await (const chunk of req) { size += chunk.length; if (size > MAX_BODY) { res.writeHead(413); res.end('request body too large'); return; } chunks.push(chunk); }
   const request = new Request(`http://${req.headers.host || 'relay'}${req.url}`, {method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined, duplex: 'half'});
-  const response = await handleHttpProxy(request, options);
+  const response = await handleHttpProxy(request, {...options, deferNetherNetAnswer: true});
+  const deferredNetherNetAnswer = response.cronusNetherNetAnswer;
   res.writeHead(response.status, Object.fromEntries(response.headers));
-  res.end(Buffer.from(await response.arrayBuffer()));
+  const responseBody = Buffer.from(await response.arrayBuffer());
+  await new Promise(resolveResponse => res.end(responseBody, resolveResponse));
+  if (deferredNetherNetAnswer && typeof options?.onNetherNetAnswer === 'function') {
+    await new Promise(resolveSettle => setTimeout(resolveSettle, 50));
+    try {
+      const route = await options.onNetherNetAnswer(deferredNetherNetAnswer);
+      options?.logger?.('nethernet.answer_tracking_after_response', {
+        accepted: route?.accepted === true,
+        candidateType: route?.candidateType || null,
+        port: Number.isInteger(route?.port) ? route.port : null,
+        candidateCount: Number.isInteger(route?.candidateCount) ? route.candidateCount : null
+      });
+    } catch (error) {
+      options?.logger?.('nethernet.answer_tracking_error', {name: error?.name || 'Error'});
+    }
+  }
 }
